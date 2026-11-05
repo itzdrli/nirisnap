@@ -9,6 +9,9 @@
 #include <cerrno>
 #include <csignal>
 #include <cstring>
+#include <fcntl.h>
+#include <sys/file.h>
+#include <unistd.h>
 
 namespace {
 /** How long a starting editor waits for the running instance to let go. */
@@ -56,6 +59,18 @@ InstanceHolder readHolder(QLockFile &lock, qint64 &pid) {
   if (!comm.isEmpty() && comm != QStringLiteral("nirisnap") &&
       comm != QStringLiteral("nirisnap-smoke"))
     return InstanceHolder::Dead;
+  // Pins can reuse a crashed overlay's pid; only an exclusive flock proves ownership.
+  const int fd =
+      ::open(QFile::encodeName(lock.fileName()).constData(), O_RDONLY | O_CLOEXEC);
+  if (fd < 0)
+    return InstanceHolder::Unverified;
+  const int held = ::flock(fd, LOCK_SH | LOCK_NB);
+  const int probeError = errno;
+  ::close(fd); // Also drops the probe's shared lock.
+  if (held == 0)
+    return InstanceHolder::Dead;
+  if (probeError != EWOULDBLOCK && probeError != EAGAIN)
+    return InstanceHolder::Unverified;
   return InstanceHolder::Alive;
 }
 
@@ -92,8 +107,12 @@ bool waitForHandover(QLockFile &lock) {
     if (lock.tryLock(0))
       return true;
     qint64 pid = 0;
-    if (lock.error() == QLockFile::LockFailedError &&
-        readHolder(lock, pid) != InstanceHolder::Alive) {
+    const InstanceHolder holder = lock.error() == QLockFile::LockFailedError
+                                      ? readHolder(lock, pid)
+                                      : InstanceHolder::Unverified;
+    if (holder == InstanceHolder::Unverified)
+      return false;
+    if (holder == InstanceHolder::Dead || holder == InstanceHolder::Unknown) {
       // The old process died without unlinking its lock file.
       lock.removeStaleLockFile();
       if (lock.tryLock(0))
@@ -117,6 +136,8 @@ InstanceAction decideInstanceAction(InstanceLockProbe probe,
   case InstanceLockProbe::HeldByOther:
     break;
   }
+  if (holder == InstanceHolder::Unverified)
+    return InstanceAction::Fail;
   if (holder != InstanceHolder::Alive)
     return InstanceAction::ClearStaleLock;
   return mode == InstanceMode::EditFile ? InstanceAction::ReplaceRunning

@@ -30,6 +30,7 @@ enum class InstanceHolder {
   Alive,
   Dead,
   Unknown, // The lock info could not be read.
+  Unverified, // The file-lock probe failed; neither signal nor unlink it.
 };
 
 /** What the starting process should do about the lock. */
