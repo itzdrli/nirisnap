@@ -5,7 +5,7 @@ Native Wayland screenshot capture and annotation for **Niri**, **Noctalia Shell*
 > [!WARNING]
 > **Noctalia v5 migration:** the bundled launcher requires plugin API **24+** and no longer supports Noctalia v4. Re-add the v5 bar widget and reselect settings; v4 settings are not automatically migrated. See the [migration notes](CHANGELOG.md#breaking-change-noctalia-v5-migration). The native binary and direct Niri keybind remain independent of Noctalia.
 
-**Version 1.21.0** intentionally jumps from 0.3.0 to track our Omasnap maintenance baseline, not full feature parity. See [CHANGELOG.md](CHANGELOG.md).
+**Version 1.25.0** tracks the reviewed Omasnap release baseline, not full feature parity. This release integrates applicable fixes and selected features while keeping Nirisnap's editor-first workflow. See [CHANGELOG.md](CHANGELOG.md).
 
 ## Features
 
@@ -14,7 +14,9 @@ Native Wayland screenshot capture and annotation for **Niri**, **Noctalia Shell*
 - Secure solid or randomized non-spatial mosaic redaction.
 - Per-layer colors, undo/redo, OCR region capture, gradient backdrops, and rendered shadows.
 - External recrop handles and native-pixel export on fractional-scale monitors.
-- Copy, save, or copy-and-save output; direct quick-output CLI modes.
+- Copy, save, copy-and-save, or Save As; direct quick-output CLI modes.
+- Autosave completed editor outputs, five recent editable captures, and seven-second previews.
+- Hideable shortcuts card, reveal-in-folder, and optional Open/Edit notification actions.
 - Open an existing file or Wayland clipboard image in the editor.
 - Pin finished captures as draggable always-visible layer surfaces.
 - Private crash-recovery snapshots under `$XDG_RUNTIME_DIR/nirisnap` with a secure `/tmp/nirisnap-$UID` fallback.
@@ -201,6 +203,15 @@ nirisnap --file /path/to/capture.png
 nirisnap --clipboard
 ```
 
+Use actionable desktop notifications instead of previews:
+
+```bash
+nirisnap --notify
+nirisnap --capture-fullscreen --save --notify
+```
+
+Open/Edit actions use standard `notify-send` support, not Omarchy helpers. The notification server controls action availability and expiry. Edit restores retained layers when available, otherwise opens the saved PNG. Explicit quick-output `--save` and `--copy --save` do not show a preview; `--copy` remains copy-only with no autosave or recent-history entry.
+
 Environment overrides:
 
 ```bash
@@ -257,8 +268,11 @@ Use `--capture-window` or Noctalia's **Window** action for Niri's native tiled-w
 | `Delete` | Delete selected layer |
 | `Ctrl+Z` | Undo |
 | `Ctrl+Shift+Z`, `Ctrl+Y` | Redo |
-| `Ctrl+C` | Copy PNG |
+| `Ctrl+C` | Copy PNG; autosave enabled by default |
 | `Ctrl+S` | Save PNG |
+| `Ctrl+Shift+S` | Save As a chosen PNG |
+| `Ctrl+H` | Open recent captures / clear history |
+| `?` | Show/hide shortcuts card; remembers visibility |
 | Open in default image app toolbar button (after Save) | Save current PNG and open system-associated image app |
 | `Enter` | Copy and save |
 | `P` | Pin capture and close editor |
@@ -273,19 +287,43 @@ Cutout rounds the start down and the end up to remove every native pixel touched
 
 The eyedropper preserves the previous tool and selection after sampling. Selected layer handles remain usable beyond the image edge; empty space still does not start annotations. Outer crop drags keep the source image anchored until release, then refit the result. Backdrop preview framing, rounded corners, and shadows follow the exported image.
 
-### Pinned captures
+### Capture previews and pins
+
+Completed editor outputs show a preview that closes after **seven idle seconds**. Hovering pauses its countdown; dragging keeps it pinned. Explicit `P`/`--pin` captures start permanently pinned. The frame stays 250×200 so its controls remain usable.
 
 | Input | Action |
 |---|---|
-| Drag image | Move pin |
-| Wheel | Resize while preserving aspect ratio |
-| Edit button | Reopen full-resolution PNG in Nirisnap |
-| Link button | Copy source path |
+| Drag image | Move and keep pinned |
+| Pin button, `Ctrl+P`, hovered `T` | Toggle permanent pin / timed preview |
+| Edit button, `E` | Edit retained layers, or the full-resolution PNG if history expired |
+| Folder button, `R` | Open the saved PNG's containing folder |
+| Link button, `L` | Copy saved file path |
 | Copy button, `Ctrl+C` | Copy full-resolution PNG |
-| Drag handle | Drag PNG into a file-capable target |
-| Close button, `Esc`, middle click | Close pin |
+| Drag handle | Drag a saved PNG into a file-capable target |
+| Close button, `Esc`, middle click | Close preview/pin |
 
-Pins live on every workspace through layer-shell; no Niri window rule is required.
+Edit opens on the preview's current monitor, falling back to the primary monitor if it disappeared. Folder/path/drag actions save a runtime-only preview first. Opening a folder does not promise to highlight the file. Closing or expiring a preview never deletes saved exports. Pins live on every workspace through layer-shell; no Niri window rule is required.
+
+### Autosave and recent-capture privacy
+
+The default remains **select → annotate → output**. Selecting or cancelling a capture does not publish it to persistent history. Completed editor outputs autosave to the normal screenshot directory; Save As chooses a PNG destination. Cancelled/failed saves leave the editor available. Save As uses a chooser inside the overlay, without changing Niri rules or rearranging windows.
+
+`Ctrl+H` opens the latest five completed captures and can clear their history. Reopening restores current layers and starts a **new undo session**; completing another output updates that entry. History lives under `$XDG_DATA_HOME/nirisnap/history` (default `~/.local/share/nirisnap/history`), with user-only directories/files. Unselected monitor pixels are not retained. Stored scale metadata is restricted to 1–4×; captures outside that range reopen flattened rather than trusting unusual dimensions.
+
+**Captures containing redactions are stored flattened**, with no underlying original pixels, old layers, or pre-redaction undo history. You can add new annotations when reopening them. History is private, not encrypted. Pruning/clearing is not secure erasure and does not remove separately saved PNGs, backups, or older unredacted captures.
+
+Optional settings in `$XDG_CONFIG_HOME/nirisnap/config.ini` (default `~/.config/nirisnap/config.ini`):
+
+```ini
+[output]
+autosave=false
+[history]
+enabled=false
+[editor]
+showShortcuts=false
+```
+
+Absent settings default to `true`. Autosave and history are independent: disable both to avoid implicit durable retention. Explicit Save, Save As, Copy+Save, and Open still save; `--copy` never retains a history entry. Disabling history does not delete existing entries—use Clear in the recent list.
 
 ## Development
 
@@ -293,6 +331,7 @@ Pins live on every workspace through layer-shell; no Niri window rule is require
 cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
 cmake --build build --parallel
 QT_QPA_PLATFORM=offscreen ./build/nirisnap-smoke build/nirisnap-smoke-output
+QT_QPA_PLATFORM=offscreen ./build/nirisnap-workflow-smoke
 python3 -m unittest discover -s tests -p 'test_*.py' -v
 ```
 
@@ -318,12 +357,13 @@ still need checking in a desktop session.
 
 Nirisnap is adapted from [Tobi Lütke's Omasnap](https://github.com/omacom/omasnap) under the MIT License. Original copyright and license text remain in [`LICENSE`](LICENSE).
 
-Selected fixes from upstream through `6771b19` are adapted rather than bulk-merged:
+Selected fixes through upstream v1.25.0 (`008a3d1`) are adapted rather than bulk-merged:
 - Capture-before-overlay (`e4a065a`), child-only OCR thread limit (`9a556b3`), and absolute build-directory support (`8907f03`).
 - Native cutout boundaries (`7631d7b`), selected handles (`3eed781`, `c84cef3`), launch modifiers (`84a8382`), and eyedropper state (`028aaf6`).
 - Anchored crop drags (`ca5834e`) and backdrop preview/export parity (`b41815b`).
+- Native unedited pixels (`882b214`), bounded clipboard reads with format fallback (`e2e878d`, `bb352c6`), stale same-name PID locks (`4465b97`), pin-monitor handoff (`0cc5c03`), and pointer-entry guides (`cb65cee`).
 
-Niri capture, Noctalia v5, custom cutout/Open behavior, and private runtime recovery remain fork-owned. Upstream persistent recents, default autosave, Hyprland integration, and replacement pin behavior are not enabled.
+Niri capture, Noctalia v5, custom cutout/Open behavior, and private runtime recovery remain fork-owned. Selected output/history features are adapted to the editor-first workflow and flattened-redaction history policy; Omarchy/Hyprland integration and upstream's immediate-copy default remain excluded.
 
 The workflow also draws inspiration from [Shottr](https://shottr.cc/), [Satty](https://github.com/Satty-org/Satty), and [Flameshot](https://github.com/flameshot-org/flameshot).
 

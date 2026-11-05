@@ -1,5 +1,39 @@
 # Changelog
 
+## [1.25.0] — 2026-11-04
+
+### Added
+
+- Save As (`Ctrl+Shift+S`) with an in-overlay PNG chooser and atomic saving; cancellation preserves the draft.
+- A scrollable shortcuts card, completely hidden with `?` or Close, with visibility remembered between launches.
+- Autosave on completed editor outputs and a private five-capture history (`Ctrl+H`), restoring current layers with a fresh undo session. Re-output updates the same recent entry. Autosave/history can be disabled independently in `nirisnap/config.ini`.
+- Seven-second idle previews after editor output. Hover pauses expiry; dragging or the pin control keeps them. Explicit pins start permanent. Folder/path/drag controls use durable saved PNGs.
+- Optional `--notify` Open/Edit actions using standard desktop notifications, with saved-PNG fallback when editable history has expired.
+
+### Fixed
+
+- Preserve native pixels in unannotated fractional-scale exports without a backdrop; mismatched-density normalization and secure redaction remain intact.
+- Bound encoded clipboard image transfers at 256 MiB while reading; terminate oversized transfers and try the next offered format.
+- Reclaim stale locks naming a live same-executable process without terminating it. Unverifiable file-lock probes neither signal the process nor unlink the lock.
+- Reopen a preview/pin on its current monitor, without changing image dimensions.
+- Initialize selection crosshairs and window hover on pointer entry, before the first movement.
+- Ignore late capture/OCR completions after Escape and drain background work before Qt shutdown; keep shortcuts from stealing filename input or covering toolbar controls.
+- Validate private-history density metadata within 1–4×; unusual trusted capture densities are retained as flattened images.
+
+### Privacy and compatibility
+
+- Keep the **editor-first** workflow. Explicit quick `--copy` remains copy-only, without autosave/history. Quick Save/Both skips previews; explicit pins remain permanent unless unpinned.
+- Recent documents containing redactions are **flattened**; no underlying source, editable layers, or pre-redaction undo data is retained in that entry. Other entries omit unselected monitor pixels and compositor metadata. User-only history is not encryption or secure erasure; saved PNGs and older unredacted captures remain separate.
+- Review upstream through [`008a3d1`](https://github.com/omacom/omasnap/commit/008a3d1ecb8c67b6709ff2fbcd6da1290b2944ee), tag v1.25.0, including changes released after v1.21.0 but already present in the previous maintenance baseline. Version alignment is **not full upstream parity**.
+- Do not import region aspect presets, transparent-band insertion, Omarchy theming, scrolling capture, growing canvases, or upstream's immediate-copy default. Preserve Niri JSON IPC, native asynchronous window capture without monitor-crop fallback, custom cutout/Open, secure redaction, layer-shell pins, and the Noctalia v5 allowlisted launcher.
+- The upstream zero-width IME-caret bug does not apply to Nirisnap's standard QLineEdit. External images still ignore adjacent JSON and logical-size tags; private history is loaded only through validated recent IDs.
+
+### Verification
+
+- Release build, both Qt offscreen smoke suites, all 22 Python contract tests, Noctalia plugin lint, installer preflight, and staged installation checks passed. Clang-tidy completed with advisory warnings; clazy was unavailable locally.
+- The maintainer tested the installed build and approved release. Automated checks do not replace live mixed-DPI, file-manager, notification-server, or IME testing.
+- Arch Linux CI now runs the output/editor/preview workflow smoke suite before packaging the release artifact.
+
 ## [1.21.0] — 2026-10-11
 
 ### Breaking change: Noctalia v5 migration
@@ -36,4 +70,5 @@ The jump from **0.3.0 to 1.21.0 is intentional**: the native application version
 - No persistent recent-capture shelf, default autosave, Hyprland integration, or replacement pin behavior is enabled.
 - Build, expanded Qt smoke, 18 Python tests, Noctalia plugin lint, installer preflight, and staged installation were verified. Maintainer confirmed live capture/cancellation, cutout/undo, and crop/backdrop/Open flows. Clang-tidy completed with advisory warnings; clazy was unavailable locally.
 
+[1.25.0]: https://github.com/itc-steve/nirisnap/compare/v1.21.0...v1.25.0
 [1.21.0]: https://github.com/itc-steve/nirisnap/compare/v0.3.0...v1.21.0
