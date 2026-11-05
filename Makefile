@@ -13,6 +13,9 @@ LINT_SOURCES := \
 	src/main.cpp src/capture.cpp src/editor.cpp src/surface-capture.cpp \
 	src/cli-path.cpp src/icons.cpp src/pin.cpp src/pin-file.cpp \
 	src/pin-layout.cpp src/eyedropper.cpp src/instance-lock.cpp \
+	src/output.cpp src/editor-workflow.cpp \
+	tests/workflow-smoke.cpp tests/output-smoke.cpp \
+	tests/editor-workflow-smoke.cpp tests/pin-workflow-smoke.cpp \
 	tests/editor-smoke.cpp tests/transform-smoke.cpp \
 	tests/clipboard-smoke.cpp tests/pin-layout-smoke.cpp \
 	tests/pin-lifecycle-smoke.cpp tests/instance-lock-smoke.cpp
@@ -33,6 +36,7 @@ build: configure
 smoke: build
 	QT_QPA_PLATFORM=offscreen "$(BUILD_DIR)/nirisnap-smoke" \
 		"$(BUILD_DIR)/nirisnap-smoke-output"
+	QT_QPA_PLATFORM=offscreen "$(BUILD_DIR)/nirisnap-workflow-smoke"
 
 lint: build
 	@set -eu; \

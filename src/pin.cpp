@@ -2,6 +2,7 @@
 #include "pin-file.hpp"
 #include "pin-layout.hpp"
 #include "icons.hpp"
+#include "output.hpp"
 
 #include <LayerShellQt/Window>
 #include <QApplication>
@@ -9,6 +10,8 @@
 #include <QDrag>
 #include <QEnterEvent>
 #include <QFontMetrics>
+#include <QFile>
+#include <QFileInfo>
 #include <QGuiApplication>
 #include <QImage>
 #include <QKeyEvent>
@@ -35,7 +38,6 @@ namespace {
 constexpr qreal kCloseButtonSize = 22;
 constexpr qreal kCloseButtonInset = 8;
 constexpr qreal kControlGap = 6;
-constexpr qreal kDragButtonWidth = kCloseButtonSize * 2 + kControlGap;
 constexpr qreal kCornerMargin = 14;
 constexpr int kPinGap = 10;
 constexpr int kToastMs = 1200;
@@ -96,12 +98,23 @@ bool copyPinTextToClipboard(const QString &text, QString &error) {
 
 class PinWindow final : public QWidget {
 public:
-  explicit PinWindow(QImage image, QString path)
-      : image_(std::move(image)), path_(std::move(path)), snapshotFile_(path_) {
+  explicit PinWindow(QImage image, QString path, const PinOptions &options)
+      : image_(std::move(image)), path_(QFileInfo(path).absoluteFilePath()),
+        snapshotFile_(path_), recentId_(options.recentId),
+        kept_(options.timeoutMs == 0),
+        idleMs_(options.timeoutMs > 0 ? options.timeoutMs : 7000) {
     setWindowTitle(QStringLiteral("nirisnap-pin"));
     setWindowFlags(Qt::Window | Qt::FramelessWindowHint);
     setAttribute(Qt::WA_TranslucentBackground);
     resize(initialSize());
+    if (QFileInfo(path_).absolutePath() != secureRuntimeDirectory())
+      savedPath_ = path_;
+    expiry_.setSingleShot(true);
+    connect(&expiry_, &QTimer::timeout, this, [this] {
+      if (!kept_ && !hovered_ && !actionActive_ && !dragging_)
+        close();
+    });
+    restartExpiry();
   }
 
   [[nodiscard]] bool hasPinLock() const {
@@ -159,6 +172,8 @@ protected:
     drawControlButton(painter, editButtonRect(), QStringLiteral("edit"));
     drawControlButton(painter, pathButtonRect(), QStringLiteral("path"));
     drawControlButton(painter, copyButtonRect(), QStringLiteral("copy"));
+    drawControlButton(painter, controlRect(4), QStringLiteral("pin"));
+    drawControlButton(painter, controlRect(5), QStringLiteral("folder"));
     drawControlButton(painter, closeButtonRect(), QStringLiteral("close"));
     if (!hoverTip_.isEmpty())
       paintHoverTip(painter);
@@ -183,7 +198,9 @@ protected:
     painter.setPen(Qt::NoPen);
     painter.setBrush(QColor(12, 12, 16, 190));
     painter.drawRoundedRect(rect, 6, 6);
-    drawToolbarIcon(painter, rect, action, {}, QColor(245, 245, 247));
+    drawToolbarIcon(painter, rect, action, {},
+                    action == QStringLiteral("pin") && kept_
+                        ? QColor(10, 132, 255) : QColor(245, 245, 247));
   }
 
   void paintToast(QPainter &painter) const {
@@ -222,10 +239,15 @@ protected:
         return;
       }
       if (pathButtonRect().contains(position)) {
-        QString error;
-        showToast(copyPinTextToClipboard(path_, error)
-                      ? QStringLiteral("Copied path")
-                      : error);
+        copyPath();
+        return;
+      }
+      if (controlRect(4).contains(position)) {
+        toggleKept();
+        return;
+      }
+      if (controlRect(5).contains(position)) {
+        reveal();
         return;
       }
       if (editButtonRect().contains(position)) {
@@ -239,11 +261,24 @@ protected:
   }
 
   void reopenInEditor() {
+    QStringList arguments;
+    CaptureDocument document;
+    RecentCapture recent;
+    QString error;
+    if (!recentId_.isEmpty() &&
+        loadRecentCapture(recentId_, document, recent, error))
+      arguments = {QStringLiteral("--recent"), recentId_};
+    else
+      arguments = {QStringLiteral("--file"),
+                   savedPath_.isEmpty() ? path_ : savedPath_};
+    if (screen() && !screen()->name().isEmpty())
+      arguments << QStringLiteral("--handoff-monitor") << screen()->name();
     if (!QProcess::startDetached(QCoreApplication::applicationFilePath(),
-                                 {path_}))
+                                 arguments))
       showToast(QStringLiteral("Could not start nirisnap"));
     else {
-      snapshotFile_.preserveForEditor();
+      if (arguments.first() == QStringLiteral("--file") && savedPath_.isEmpty())
+        snapshotFile_.preserveForEditor();
       close();
     }
   }
@@ -251,6 +286,8 @@ protected:
   void mouseMoveEvent(QMouseEvent *event) override {
     const QPointF position = event->position();
     if (dragging_) {
+      kept_ = true;
+      expiry_.stop();
       const QScreen *target =
           screen() ? screen() : QGuiApplication::primaryScreen();
       const QPoint origin =
@@ -276,16 +313,23 @@ protected:
   }
 
   void mouseReleaseEvent(QMouseEvent *event) override {
-    if (event->button() == Qt::LeftButton)
+    if (event->button() == Qt::LeftButton) {
       dragging_ = false;
+      restartExpiry();
+    }
     QWidget::mouseReleaseEvent(event);
   }
 
   // A layer surface can still initiate a Wayland uri-list drag just like a
   // file manager; the six-dot control is the drag handle.
   void beginFileDrag() {
+    if (!ensureSaved())
+      return;
+    kept_ = true;
+    actionActive_ = true;
+    expiry_.stop();
     QMimeData *mime = new QMimeData;
-    const QList<QUrl> urls{QUrl::fromLocalFile(path_)};
+    const QList<QUrl> urls{QUrl::fromLocalFile(savedPath_)};
     mime->setUrls(urls);
     mime->setText(urls.constFirst().toLocalFile());
     QByteArray pngData;
@@ -298,7 +342,9 @@ protected:
     drag.setMimeData(mime);
     drag.setPixmap(QPixmap::fromImage(image_.scaled(
         256, 256, Qt::KeepAspectRatio, Qt::SmoothTransformation)));
-    drag.exec(Qt::CopyAction | Qt::MoveAction);
+    drag.exec(Qt::CopyAction);
+    actionActive_ = false;
+    restartExpiry();
   }
 
   void wheelEvent(QWheelEvent *event) override {
@@ -310,6 +356,25 @@ protected:
   void keyPressEvent(QKeyEvent *event) override {
     if (event->key() == Qt::Key_Escape) {
       close();
+      return;
+    }
+    if ((event->key() == Qt::Key_P &&
+         event->modifiers() == Qt::ControlModifier) ||
+        (event->key() == Qt::Key_T && hovered_ && !event->modifiers())) {
+      if (!event->isAutoRepeat())
+        toggleKept();
+      return;
+    }
+    if (!event->modifiers() && event->key() == Qt::Key_R) {
+      reveal();
+      return;
+    }
+    if (!event->modifiers() && event->key() == Qt::Key_E) {
+      reopenInEditor();
+      return;
+    }
+    if (!event->modifiers() && event->key() == Qt::Key_L) {
+      copyPath();
       return;
     }
     if (event->matches(QKeySequence::Copy)) {
@@ -324,6 +389,7 @@ protected:
 
   void enterEvent(QEnterEvent *) override {
     hovered_ = true;
+    expiry_.stop();
     hoveredControl_ = -1;
     update();
   }
@@ -333,10 +399,62 @@ protected:
     hoveredControl_ = -1;
     hoverTip_.clear();
     setCursor(Qt::ArrowCursor);
+    restartExpiry();
     update();
   }
 
 private:
+  void restartExpiry() {
+    expiry_.stop();
+    if (!kept_ && !hovered_ && !actionActive_ && !dragging_)
+      expiry_.start(idleMs_);
+  }
+
+  void toggleKept() {
+    kept_ = !kept_;
+    restartExpiry();
+    showToast(kept_ ? QStringLiteral("Pinned")
+                    : QStringLiteral("Fades after 7 idle seconds"));
+  }
+
+  bool ensureSaved() {
+    if (!savedPath_.isEmpty()) {
+      if (QFileInfo(savedPath_).isFile())
+        return true;
+      showToast(QStringLiteral("Saved screenshot is no longer available"));
+      return false;
+    }
+    QString error;
+    const QString temporary = pinnedSnapshotPath(1);
+    if (temporary.isEmpty() ||
+        !saveTemporarySnapshot(image_, temporary, error)) {
+      showToast(error.isEmpty() ? QStringLiteral("Could not save screenshot") : error);
+      return false;
+    }
+    savedPath_ = moveSnapshotToScreenshots(temporary, error);
+    if (savedPath_.isEmpty()) {
+      QFile::remove(temporary);
+      showToast(error);
+      return false;
+    }
+    return true;
+  }
+
+  void reveal() {
+    if (!ensureSaved())
+      return;
+    QString error;
+    if (!revealCaptureFile(savedPath_, error))
+      showToast(error);
+  }
+
+  void copyPath() {
+    if (!ensureSaved())
+      return;
+    QString error;
+    showToast(copyPinTextToClipboard(savedPath_, error)
+                  ? QStringLiteral("Copied path") : error);
+  }
   [[nodiscard]] QString controlTip(int index) const {
     switch (index) {
     case 0:
@@ -344,11 +462,16 @@ private:
     case 1:
       return QStringLiteral("Copy image to clipboard");
     case 2:
-      return QStringLiteral("Copy file path");
+      return QStringLiteral("Copy saved path · L");
     case 3:
-      return QStringLiteral("Edit in nirisnap");
+      return QStringLiteral("Edit in nirisnap · E");
     case 4:
-      return QStringLiteral("Drag this image out");
+      return kept_ ? QStringLiteral("Unpin · Ctrl+P or T")
+                   : QStringLiteral("Keep pinned · Ctrl+P or T");
+    case 5:
+      return QStringLiteral("Open saved image folder · R");
+    case 6:
+      return QStringLiteral("Drag this saved image out");
     default:
       return {};
     }
@@ -378,8 +501,7 @@ private:
       }
     }
   }
-  // The wide drag handle stands alone in the top-left; edit, path, copy, and
-  // close remain grouped in the top-right.
+  // Seven compact controls fit the existing 250-pixel frame.
   [[nodiscard]] QRectF closeButtonRect() const { return controlRect(0); }
 
   [[nodiscard]] QRectF copyButtonRect() const { return controlRect(1); }
@@ -388,20 +510,16 @@ private:
 
   [[nodiscard]] QRectF editButtonRect() const { return controlRect(3); }
 
-  [[nodiscard]] QRectF dragButtonRect() const { return controlRect(4); }
+  [[nodiscard]] QRectF dragButtonRect() const { return controlRect(6); }
 
   [[nodiscard]] QRectF controlRect(int index) const {
     const qreal right = width() - kCloseButtonSize - kCloseButtonInset;
-    if (index < 4) {
-      return QRectF(right - index * (kCloseButtonSize + kControlGap),
-                    kCloseButtonInset, kCloseButtonSize, kCloseButtonSize);
-    }
-    return QRectF(kCloseButtonInset, kCloseButtonInset, kDragButtonWidth,
-                  kCloseButtonSize);
+    return QRectF(right - index * (kCloseButtonSize + kControlGap),
+                  kCloseButtonInset, kCloseButtonSize, kCloseButtonSize);
   }
 
   [[nodiscard]] int controlRectAt(const QPointF &position) const {
-    for (int index = 0; index < 5; ++index) {
+    for (int index = 0; index < 7; ++index) {
       if (controlRect(index).contains(position))
         return index;
     }
@@ -412,6 +530,12 @@ private:
   QString path_;
   PinSnapshotFile snapshotFile_;
   PinSlotLock slotLock_;
+  QString recentId_;
+  QString savedPath_;
+  bool kept_ = true;
+  int idleMs_ = 7000;
+  bool actionActive_ = false;
+  QTimer expiry_;
   QPoint position_;
   QPoint dragOffset_;
   bool dragging_ = false;
@@ -423,14 +547,23 @@ private:
 
 } // namespace
 
-int runPinnedCapture(const QString &path) {
+int runPinnedCapture(const QString &path, const PinOptions &options) {
   QImage image(path);
   if (image.isNull()) {
     qWarning("nirisnap: could not load pinned image %s", qUtf8Printable(path));
     return 1;
   }
 
-  PinWindow window(std::move(image), path);
+  PinWindow window(std::move(image), path, options);
+  QScreen *target = QGuiApplication::primaryScreen();
+  for (QScreen *screen : QGuiApplication::screens()) {
+    if (screen->name() == options.monitorName) {
+      target = screen;
+      break;
+    }
+  }
+  if (target)
+    window.setScreen(target);
   if (!window.hasPinLock()) {
     qWarning("nirisnap: could not lock pinned image %s", qUtf8Printable(path));
     return 1;
@@ -445,6 +578,8 @@ int runPinnedCapture(const QString &path) {
   }
 
   layer->setScope(QStringLiteral("nirisnap-pin"));
+  if (target)
+    layer->setScreen(target);
   LayerShellQt::Window::Anchors anchors;
   anchors.setFlag(LayerShellQt::Window::AnchorBottom);
   anchors.setFlag(LayerShellQt::Window::AnchorRight);

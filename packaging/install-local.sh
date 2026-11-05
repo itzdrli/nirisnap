@@ -91,6 +91,7 @@ cmake -S "${repo_root}" -B "${build_dir}" -G Ninja \
   -DCMAKE_INSTALL_PREFIX="${prefix}"
 cmake --build "${build_dir}" --parallel
 QT_QPA_PLATFORM=offscreen "${build_dir}/nirisnap-smoke" "${build_dir}/nirisnap-smoke-output"
+QT_QPA_PLATFORM=offscreen "${build_dir}/nirisnap-workflow-smoke"
 
 announce "Installing Nirisnap"
 cmake --install "${build_dir}"

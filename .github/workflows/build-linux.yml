@@ -48,7 +48,9 @@ jobs:
       - name: Run interaction smoke
         env:
           QT_QPA_PLATFORM: offscreen
-        run: ./build/nirisnap-smoke /tmp/nirisnap-smoke
+        run: |
+          ./build/nirisnap-smoke /tmp/nirisnap-smoke
+          ./build/nirisnap-workflow-smoke
 
       - name: Stage installation
         run: cmake --install build --prefix "$PWD/stage/usr"

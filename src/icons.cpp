@@ -210,6 +210,9 @@ void drawToolbarIcon(QPainter &painter, const QRectF &bounds,
     link.lineTo(15, 17);
     painter.drawPath(link);
     painter.drawLine(QPointF(8, 12), QPointF(16, 12));
+  } else if (action == QStringLiteral("folder")) {
+    painter.drawPolygon(QPolygonF{{3, 6}, {10, 6}, {12, 9}, {21, 9},
+                                  {21, 20}, {3, 20}, {3, 6}});
   } else if (action == QStringLiteral("drag-handle")) {
     painter.setPen(Qt::NoPen);
     painter.setBrush(color);

@@ -7,7 +7,6 @@
 #include <QtConcurrent/QtConcurrentRun>
 
 #include <QApplication>
-#include <QClipboard>
 #include <QCursor>
 #include <QDebug>
 #include <QDir>
@@ -21,8 +20,6 @@
 #include <QMouseEvent>
 #include <QPainter>
 #include <QPainterPath>
-#include <QProcess>
-#include <QProcessEnvironment>
 #include <QRandomGenerator>
 #include <QScreen>
 #include <QThread>
@@ -288,6 +285,8 @@ CaptureEditor::CaptureEditor(CaptureData capture, CaptureMode mode,
       });
 
   connect(&ocrWatcher_, &QFutureWatcher<OcrResult>::finished, this, [this] {
+    if (closed_)
+      return;
     const OcrResult result = ocrWatcher_.result();
     busy_ = false;
     if (!result.error.isEmpty()) {
@@ -306,12 +305,16 @@ CaptureEditor::CaptureEditor(CaptureData capture, CaptureMode mode,
   connect(&snapshotWatcher_, &QFutureWatcher<bool>::finished, this, [this] {
     snapshotBusy_ = false;
     snapshotWriteOk_ = snapshotWatcher_.result();
-    if (snapshotDirty_)
+    if (closed_)
+      retireWorkingSnapshot();
+    else if (snapshotDirty_)
       startSnapshotRender();
   });
 
   connect(&captureWatcher_, &QFutureWatcher<CaptureJob>::finished, this,
           [this] {
+            if (closed_)
+              return;
             capturePending_ = false;
             const CaptureJob job = captureWatcher_.result();
             if (!job.ok) {
@@ -349,6 +352,8 @@ CaptureEditor::CaptureEditor(CaptureData capture, CaptureMode mode,
           });
 
   connect(&windowWatcher_, &QFutureWatcher<WindowJob>::finished, this, [this] {
+    if (closed_)
+      return;
     windowPending_ = false;
     const WindowJob job = windowWatcher_.result();
     if (job.outcome == CaptureOutcome::Cancelled)
@@ -369,27 +374,7 @@ CaptureEditor::CaptureEditor(CaptureData capture, CaptureMode mode,
         "crop"));
   });
 
-  connect(&pinWatcher_, &QFutureWatcher<QImage>::finished, this, [this] {
-    pinPending_ = false;
-    const QString path = pendingPinPath_;
-    const QImage image = pinWatcher_.result();
-    QString error;
-    if (image.isNull() || !saveTemporarySnapshot(image, path, error)) {
-      --pinCount_;
-      setStatus(error.isEmpty()
-                    ? QStringLiteral("Could not render pinned capture")
-                    : error);
-      return;
-    }
-    if (!QProcess::startDetached(QCoreApplication::applicationFilePath(),
-                                 {QStringLiteral("--pin"), path})) {
-      QFile::remove(path);
-      --pinCount_;
-      setStatus(QStringLiteral("Could not start pinned capture"));
-      return;
-    }
-    close();
-  });
+  initializeWorkflow();
 
   if (capture_.source.isNull()) {
     // Capture pending until startCapture() completes; main keeps overlay
@@ -414,20 +399,35 @@ CaptureEditor::CaptureEditor(CaptureData capture, CaptureMode mode,
 }
 
 CaptureEditor::~CaptureEditor() {
-  if (windowWatcher_.isRunning())
-    windowWatcher_.waitForFinished();
-  // Never remove the working snapshot under an in-flight write; drain the
-  // current render (dropping any coalesced follow-up) before cleanup.
+  closed_ = true;
   snapshotDirty_ = false;
-  waitForSnapshot();
-  if (snapshotPath_.isEmpty() || !QFile::exists(snapshotPath_))
-    return;
-  const QString runtime = secureRuntimeDirectory();
-  if (!runtime.isEmpty() && QFileInfo(snapshotPath_).absolutePath() == runtime)
-    QFile::remove(snapshotPath_);
+  // Drain workers before Qt teardown without dispatching callbacks into this editor.
+  outputWatcher_.waitForFinished();
+  captureWatcher_.waitForFinished();
+  windowWatcher_.waitForFinished();
+  ocrWatcher_.waitForFinished();
+  snapshotWatcher_.waitForFinished();
+  snapshotBusy_ = false;
+  retireWorkingSnapshot();
 }
 
 bool CaptureEditor::eventFilter(QObject *watched, QEvent *event) {
+  const auto *widget = qobject_cast<QWidget *>(watched);
+  if (widget && (widget == this || isAncestorOf(widget)) &&
+      event->type() == QEvent::KeyPress) {
+    auto *key = static_cast<QKeyEvent *>(event);
+    if (key->key() == Qt::Key_Escape) {
+      handleEscape();
+      return true;
+    }
+    if (busy_)
+      return true;
+    if (widget != this && !qobject_cast<const QLineEdit *>(widget) &&
+        key->key() == Qt::Key_Question) {
+      toggleShortcuts();
+      return true;
+    }
+  }
   if (watched == textEditor_ && event->type() == QEvent::KeyPress) {
     auto *key = static_cast<QKeyEvent *>(event);
     if (key->key() == Qt::Key_Return || key->key() == Qt::Key_Enter) {
@@ -926,7 +926,9 @@ QVector<CaptureEditor::ToolbarButton> CaptureEditor::toolbarButtons() const {
       QStringLiteral("Redo · Ctrl+Shift+Z / Ctrl+Y"));
   add(36, QStringLiteral("pin"), {},
       QStringLiteral("Pin on screen · P · Ctrl+C on the pin copies it"));
-  add(36, QStringLiteral("copy"), {}, QStringLiteral("Copy only · Ctrl+C"));
+  add(36, QStringLiteral("copy"), {},
+      captureAutosaveEnabled() ? QStringLiteral("Copy and autosave · Ctrl+C")
+                               : QStringLiteral("Copy · Ctrl+C"));
   add(40, QStringLiteral("both"), {}, QStringLiteral("Copy and save · Enter"));
   add(36, QStringLiteral("save"), {}, QStringLiteral("Save only · Ctrl+S"));
   add(36, QStringLiteral("open-app"), {},
@@ -1069,10 +1071,8 @@ void CaptureEditor::startSnapshotRender() {
   const QRectF selection = selection_;
   const BackgroundStyle background = backgroundStyle_;
   const QString path = snapshotPath_;
-  // Mid-edit writes exist for crash recovery only, so they trade PNG size for
-  // encode latency; finish() re-renders the same path at default compression
-  // because that file becomes the screenshot the user keeps.
-  const int quality = snapshotOutputRequested_ ? -1 : 80;
+  // Recovery writes trade PNG size for latency; completed outputs encode separately.
+  const int quality = 80;
   snapshotWatcher_.setFuture(QtConcurrent::run(
       [captureCopy, annotations, selection, background, path, quality] {
         QString error;
@@ -1096,27 +1096,7 @@ bool CaptureEditor::waitForSnapshot() {
 }
 
 void CaptureEditor::pinSnapshot() {
-  if (busy_ || pinPending_ || selection_.isEmpty())
-    return;
-
-  prunePinnedSnapshots();
-  const QString path = pinnedSnapshotPath(++pinCount_);
-  if (path.isEmpty()) {
-    --pinCount_;
-    setStatus(QStringLiteral("Could not create private runtime directory"));
-    return;
-  }
-  pendingPinPath_ = path;
-  pinPending_ = true;
-  setStatus(QStringLiteral("Preparing pinned capture…"));
-  const CaptureData captureCopy = capture_;
-  const QVector<Annotation> annotations = annotations_;
-  const QRectF selection = selection_;
-  const BackgroundStyle background = backgroundStyle_;
-  pinWatcher_.setFuture(QtConcurrent::run(
-      [captureCopy, annotations, selection, background] {
-        return renderCapture(captureCopy, selection, annotations, background);
-      }));
+  startOutput(OutputAction::Pin);
 }
 
 void CaptureEditor::startCapture(CaptureMode mode, bool includeWindows) {
@@ -1165,7 +1145,7 @@ void CaptureEditor::enterEdit(QString status) {
                                   : quickOutputMode_ == QuickOutputMode::Save
                                         ? OutputMode::Save
                                         : OutputMode::Both;
-    finish(output);
+    QTimer::singleShot(0, this, [this, output] { finish(output); });
     return;
   }
   scheduleSnapshot();
@@ -1402,77 +1382,11 @@ void CaptureEditor::runOcr(const QRectF &localSelection) {
 }
 
 void CaptureEditor::finish(OutputMode mode) {
-  if (busy_ || selection_.isEmpty())
-    return;
-  busy_ = true;
-  setStatus(QStringLiteral("Preparing screenshot…"));
-  snapshotOutputRequested_ = true;
-  scheduleSnapshot();
-  if (!waitForSnapshot()) {
-    busy_ = false;
-    setStatus(QStringLiteral("Could not prepare screenshot snapshot"));
-    return;
-  }
-  const QFileInfo snapshotFile(snapshotPath_);
-  if (snapshotPath_.isEmpty() || !snapshotFile.exists() ||
-      snapshotFile.size() <= 0) {
-    busy_ = false;
-    setStatus(QStringLiteral("Could not prepare screenshot snapshot"));
-    return;
-  }
-
-  QString error;
-  QString saved;
-  if (mode == OutputMode::Copy || mode == OutputMode::Both) {
-    if (!copyPngFileToClipboard(snapshotPath_, error)) {
-      busy_ = false;
-      setStatus(error);
-      return;
-    }
-  }
-  if (mode == OutputMode::Save || mode == OutputMode::Both ||
-      mode == OutputMode::Open) {
-    saved = moveSnapshotToScreenshots(snapshotPath_, error);
-    if (saved.isEmpty()) {
-      busy_ = false;
-      setStatus(error);
-      return;
-    }
-    snapshotPath_ = saved;
-  }
-
-  if (mode == OutputMode::Open) {
-    // Keep export immutable; further edits after launch failure use runtime.
-    snapshotPath_.clear();
-    QProcess launcher;
-    launcher.setProgram(QStringLiteral("xdg-open"));
-    launcher.setArguments({QFileInfo(saved).absoluteFilePath()});
-    auto environment = QProcessEnvironment::systemEnvironment();
-    // Main injects layer-shell for our overlay, not for external Qt viewers.
-    environment.remove(QStringLiteral("QT_WAYLAND_SHELL_INTEGRATION"));
-    launcher.setProcessEnvironment(environment);
-    // Start before closing: Qt's Wayland URL dispatch can defer until activation.
-    if (!launcher.startDetached()) {
-      busy_ = false;
-      setStatus(QStringLiteral("Could not open default image app · PNG saved: %1")
-                    .arg(saved));
-      sendCaptureNotification(QStringLiteral("Could not open default image app"),
-                              saved);
-      return;
-    }
-    sendCaptureNotification(QStringLiteral("Screenshot saved"), saved);
-    close();
-    return;
-  }
-
-  if (mode == OutputMode::Copy)
-    sendCaptureNotification(QStringLiteral("Screenshot copied to clipboard"));
-  else if (mode == OutputMode::Save)
-    sendCaptureNotification(QStringLiteral("Screenshot saved"), saved);
-  else
-    sendCaptureNotification(QStringLiteral("Screenshot saved and copied"),
-                            saved);
-  close();
+  const OutputAction action = mode == OutputMode::Copy ? OutputAction::Copy
+      : mode == OutputMode::Save ? OutputAction::Save
+      : mode == OutputMode::Open ? OutputAction::Open : OutputAction::Both;
+  startOutput(quickOutputMode_ == QuickOutputMode::Copy
+                  ? OutputAction::CopyOnly : action);
 }
 
 void CaptureEditor::handleToolbar(const QString &action) {
@@ -1576,6 +1490,21 @@ void CaptureEditor::handleToolbar(const QString &action) {
 
 void CaptureEditor::keyPressEvent(QKeyEvent *event) {
   modifiersSeen_ = true;
+  if (event->key() == Qt::Key_Question) {
+    toggleShortcuts();
+    return;
+  }
+  if (event->key() == Qt::Key_H &&
+      event->modifiers().testFlag(Qt::ControlModifier)) {
+    showRecentCaptures();
+    return;
+  }
+  if (event->key() == Qt::Key_S &&
+      event->modifiers().testFlag(Qt::ControlModifier) &&
+      event->modifiers().testFlag(Qt::ShiftModifier)) {
+    showSaveAs();
+    return;
+  }
   if (capturePending_) {
     if (event->key() == Qt::Key_Escape)
       handleEscape();
@@ -1957,7 +1886,7 @@ void CaptureEditor::mouseMoveEvent(QMouseEvent *event) {
 }
 
 void CaptureEditor::mouseDoubleClickEvent(QMouseEvent *event) {
-  if (phase_ != Phase::Edit || event->button() != Qt::LeftButton ||
+  if (busy_ || phase_ != Phase::Edit || event->button() != Qt::LeftButton ||
       !editImageRect().contains(event->position()))
     return;
   const int index = annotationAt(toAnnotationPoint(event->position()));
@@ -2376,6 +2305,10 @@ void CaptureEditor::mouseReleaseEvent(QMouseEvent *event) {
 }
 
 void CaptureEditor::wheelEvent(QWheelEvent *event) {
+  if (busy_) {
+    event->accept();
+    return;
+  }
   if (phase_ != Phase::Edit) {
     QWidget::wheelEvent(event);
     return;
@@ -2554,7 +2487,8 @@ void CaptureEditor::paintSelect(QPainter &painter) {
   painter.setPen(windowMode_ ? QColor(QStringLiteral("#ffd60a"))
                              : QColor(QStringLiteral("#30d158")));
   painter.drawText(badgeRect, Qt::AlignCenter, badge);
-  drawHotkeyLegend(painter, rect(), cursor_,
+  if (showShortcuts_ && !shortcutsCard_)
+    drawHotkeyLegend(painter, rect(), cursor_,
                    {{QStringLiteral("Drag"), QStringLiteral("Area")},
                     {QStringLiteral("Space"), QStringLiteral("Window")},
                     {QStringLiteral("Ctrl+A"), QStringLiteral("Fullscreen")},
@@ -2875,7 +2809,8 @@ void CaptureEditor::paintEdit(QPainter &painter) {
     }
   }
   drawStatusPill(painter, rect(), status_);
-  drawHotkeyLegend(
+  if (showShortcuts_ && !shortcutsCard_)
+    drawHotkeyLegend(
       painter, rect(), cursor_,
       {{QStringLiteral("V"), QStringLiteral("Select / move layer")},
        {QStringLiteral("A"), QStringLiteral("Arrow")},
@@ -2927,6 +2862,8 @@ void CaptureEditor::paintEdit(QPainter &painter) {
 
 void CaptureEditor::paintEvent(QPaintEvent *event) {
   Q_UNUSED(event)
+  if (shortcutsCard_ && showShortcuts_)
+    positionShortcuts();
   QPainter painter(this);
   painter.setRenderHints(QPainter::Antialiasing |
                          QPainter::SmoothPixmapTransform |

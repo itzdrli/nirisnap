@@ -1,12 +1,16 @@
 #pragma once
 
 #include "capture.hpp"
+#include "output.hpp"
 
 #include <QFutureWatcher>
 #include <QLineEdit>
 #include <QPixmap>
 #include <QWidget>
 
+class QCloseEvent;
+class QEnterEvent;
+class QFileDialog;
 class QKeyEvent;
 class QMouseEvent;
 class QPaintEvent;
@@ -47,6 +51,10 @@ public:
   [[nodiscard]] QImage renderCurrentOutput() const;
   /** Current monitor data (background capture may be in flight). */
   const CaptureData &captureData() const { return capture_; }
+  [[nodiscard]] CaptureDocument currentDocument() const;
+  [[nodiscard]] bool outputPending() const { return outputPending_; }
+  void restoreDocument(const CaptureDocument &document);
+  void setOutputFeedback(OutputFeedback feedback) { outputFeedback_ = feedback; }
 
   /**
    * Disables working-snapshot persistence. The hidden editor behind instant
@@ -57,6 +65,8 @@ public:
 
 protected:
   bool eventFilter(QObject *watched, QEvent *event) override;
+  void closeEvent(QCloseEvent *event) override;
+  void enterEvent(QEnterEvent *event) override;
   void keyPressEvent(QKeyEvent *event) override;
   void keyReleaseEvent(QKeyEvent *event) override;
   void mouseMoveEvent(QMouseEvent *event) override;
@@ -166,6 +176,14 @@ private:
   void scheduleSnapshot();
   void startSnapshotRender();
   void pinSnapshot();
+  void initializeWorkflow();
+  void retireWorkingSnapshot();
+  void startOutput(OutputAction action, const QString &path = {});
+  void showSaveAs();
+  void toggleShortcuts();
+  void showRecentCaptures();
+  void positionWorkflowPanel(QWidget *panel);
+  void positionShortcuts();
   void startWindowCleanCapture(int index);
   void pushUndoState(const EditState &state);
   void recordEdit();
@@ -239,9 +257,6 @@ private:
   bool snapshotBusy_ = false;
   bool snapshotDirty_ = false;
   bool snapshotWriteOk_ = true;
-  // Set once finish() runs: the working snapshot becomes the exported file and
-  // is written at default PNG compression instead of the fast edit encoding.
-  bool snapshotOutputRequested_ = false;
   bool suppressSnapshots_ = false;
   // Background monitor capture fed to CaptureEditor::CaptureMode dispatch.
   struct CaptureJob {
@@ -262,10 +277,15 @@ private:
   };
   QFutureWatcher<WindowJob> windowWatcher_;
   bool windowPending_ = false;
-  // Background render for --pin.
-  QFutureWatcher<QImage> pinWatcher_;
-  bool pinPending_ = false;
-  QString pendingPinPath_;
+  QFutureWatcher<OutputResult> outputWatcher_;
+  bool outputPending_ = false;
+  OutputFeedback outputFeedback_ = OutputFeedback::Preview;
+  QString recentId_;
+  bool closed_ = false;
+  bool showShortcuts_ = true;
+  QWidget *shortcutsCard_ = nullptr;
+  QWidget *recentPanel_ = nullptr;
+  QFileDialog *saveAsChooser_ = nullptr;
   QVector<Annotation> annotations_;
   int selectedAnnotation_ = -1;
   int editingAnnotation_ = -1;
@@ -278,7 +298,6 @@ private:
   QString snapshotPath_;
   QuickOutputMode quickOutputMode_ = QuickOutputMode::None;
   const std::atomic_bool *termination_ = nullptr;
-  int pinCount_ = 0;
   QString status_ =
       QStringLiteral("Drag to select an area · Space selects a window");
   QLineEdit *textEditor_ = nullptr;

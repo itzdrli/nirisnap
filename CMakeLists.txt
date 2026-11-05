@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.24)
-project(nirisnap VERSION 1.21.0 LANGUAGES CXX)
+project(nirisnap VERSION 1.25.0 LANGUAGES CXX)
 include(GNUInstallDirs)
 set(CMAKE_AUTOMOC ON)
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
@@ -9,6 +9,9 @@ find_package(LayerShellQt REQUIRED)
 
 qt_add_executable(nirisnap
   src/main.cpp
+  src/output.cpp
+  src/output.hpp
+  src/editor-workflow.cpp
   src/cli-path.cpp
   src/cli-path.hpp
   src/icons.cpp
@@ -55,6 +58,9 @@ target_link_libraries(nirisnap PRIVATE
 
 qt_add_executable(nirisnap-smoke
   tests/editor-smoke.cpp
+  src/output.cpp
+  src/output.hpp
+  src/editor-workflow.cpp
   tests/clipboard-smoke.cpp
   tests/clipboard-smoke.hpp
   src/icons.cpp
@@ -101,6 +107,30 @@ target_link_libraries(nirisnap-smoke PRIVATE
   Qt6::Gui
   Qt6::Test
   Qt6::Widgets
+)
+
+qt_add_executable(nirisnap-workflow-smoke
+  tests/workflow-smoke.cpp
+  tests/output-smoke.cpp
+  tests/editor-workflow-smoke.cpp
+  tests/pin-workflow-smoke.cpp
+  src/output.cpp src/output.hpp
+  src/editor.cpp src/editor.hpp src/editor-workflow.cpp
+  src/capture.cpp src/capture.hpp src/surface-capture.cpp
+  src/eyedropper.cpp src/icons.cpp
+  src/pin-file.cpp src/pin-layout.cpp
+)
+qt_add_resources(nirisnap-workflow-smoke "capture-fonts-workflow"
+  PREFIX "/fonts"
+  BASE "${CMAKE_CURRENT_SOURCE_DIR}/assets"
+  FILES "${CMAKE_CURRENT_SOURCE_DIR}/assets/Neucha.ttf"
+)
+target_include_directories(nirisnap-workflow-smoke PRIVATE src tests)
+target_compile_features(nirisnap-workflow-smoke PRIVATE cxx_std_23)
+target_compile_options(nirisnap-workflow-smoke PRIVATE -Wall -Wextra -Wpedantic)
+target_link_libraries(nirisnap-workflow-smoke PRIVATE
+  Qt6::Concurrent Qt6::Core Qt6::Gui Qt6::Test Qt6::Widgets
+  LayerShellQt::Interface
 )
 
 install(TARGETS nirisnap

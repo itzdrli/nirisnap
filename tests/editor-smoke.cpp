@@ -3,6 +3,8 @@
 #include "capture.hpp"
 #include "cli-path.hpp"
 #include "clipboard-smoke.hpp"
+#include "output.hpp"
+#include <QSettings>
 #include "editor.hpp"
 #include "instance-lock-smoke.hpp"
 #include "pin-layout-smoke.hpp"
@@ -1537,7 +1539,11 @@ bool runCrashSnapshotChecks(const CaptureData &capture, QString &error) {
     referenceBuffer.open(QIODevice::WriteOnly);
     current.save(&referenceBuffer, "PNG");
     QTest::keyClick(&editor, Qt::Key_S, Qt::ControlModifier);
-    QCoreApplication::processEvents();
+    if (!QTest::qWaitFor([&] { return !editor.outputPending(); }, 10000) ||
+        !editor.waitForSnapshot()) {
+      error = QStringLiteral("Timed out completing Save");
+      return false;
+    }
     const QStringList files =
         QDir(directory.path())
             .entryList({QStringLiteral("*.png")}, QDir::Files);
@@ -1555,10 +1561,13 @@ bool runCrashSnapshotChecks(const CaptureData &capture, QString &error) {
     quitEditor.resize(800, 600);
     quitEditor.show();
     annotate(quitEditor);
-    QTest::keyClick(&quitEditor, Qt::Key_Escape);
-    QCoreApplication::processEvents();
-    if (!settleUntilWritten() || quitEditor.isVisible()) {
+    if (!settleUntilWritten()) {
       error = QStringLiteral("Editing before a quit left no snapshot to clean");
+      return false;
+    }
+    QTest::keyClick(&quitEditor, Qt::Key_Escape);
+    if (!quitEditor.waitForSnapshot() || quitEditor.isVisible()) {
+      error = QStringLiteral("Quit did not close and retire its working snapshot");
       return false;
     }
   }
@@ -2455,6 +2464,28 @@ int main(int argc, char **argv) {
   if (!heldLockPath.isEmpty())
     return runInstanceLockHolder(heldLockPath);
 
+  if (argc > 1 && (QString::fromLocal8Bit(argv[1]) == QStringLiteral("--preview") ||
+                   QString::fromLocal8Bit(argv[1]) == QStringLiteral("--pin") ||
+                   QString::fromLocal8Bit(argv[1]) == QStringLiteral("--notify-capture")))
+    return 0;
+  QTemporaryDir isolatedState;
+  if (!isolatedState.isValid())
+    return 126;
+  for (const char *name : {"XDG_RUNTIME_DIR", "XDG_CONFIG_HOME", "XDG_DATA_HOME",
+                           "XDG_STATE_HOME", "XDG_CACHE_HOME"}) {
+    const QString path = isolatedState.filePath(QString::fromLatin1(name));
+    if (!QDir().mkpath(path) ||
+        !QFile::setPermissions(path, QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner))
+      return 126;
+    qputenv(name, path.toUtf8());
+  }
+  // Pixel comparisons intentionally inspect the unobscured canvas; the new
+  // card has its own workflow interaction checks.
+  QSettings(captureSettingsPath(), QSettings::IniFormat)
+      .setValue(QStringLiteral("editor/showShortcuts"), false);
+  qputenv("QT_QPA_PLATFORMTHEME", "generic");
+  qputenv("QT_STYLE_OVERRIDE", "Fusion");
+  qputenv("QT_FORCE_STDERR_LOGGING", "1");
   QApplication application(argc, argv);
   if (!loadCaptureFonts())
     return 17;
@@ -2473,6 +2504,8 @@ int main(int argc, char **argv) {
     application.processEvents();
     QTest::mouseClick(&helper, Qt::LeftButton, Qt::NoModifier,
                       QPoint(60 + 764 + 18, 28));
+    if (!QTest::qWaitFor([&] { return !helper.outputPending(); }, 10000))
+      return 118;
     return helper.isVisible() ? 118 : 0;
   }
   // Never send smoke notifications to the user's live desktop.
@@ -2492,6 +2525,36 @@ int main(int argc, char **argv) {
   const auto restoreSmokePath =
       qScopeGuard([smokePath] { qputenv("PATH", smokePath); });
   QString snapshotError;
+  // Fractional unedited captures must keep every outward-rounded native pixel.
+  for (const qreal scale : {1.0, 1.25, 1.5}) {
+    for (const int rounding : {-1, 0, 1, 8}) {
+      CaptureData native;
+      native.previewSize = QSize(80, 60);
+      native.monitor.scale = scale;
+      native.source = QImage(qRound(80 * scale) + rounding,
+                             qRound(60 * scale) + rounding,
+                             QImage::Format_ARGB32_Premultiplied);
+      for (int y = 0; y < native.source.height(); ++y)
+        for (int x = 0; x < native.source.width(); ++x)
+          native.source.setPixel(x, y, qRgb((x * 73 + y) % 256,
+                                          (y * 91 + x) % 256, (x ^ y) % 256));
+      for (const QRectF &selection : {QRectF(1.13, 2.27, 41.31, 30.41),
+                                      QRectF(0, 0, 80, 60)}) {
+        QImage expected =
+            native.source.copy(capturePixelSelection(native, selection));
+        if (scale > 1 && rounding == 8)
+          expected = expected.scaled(QSize(qRound(selection.width() * scale),
+                                          qRound(selection.height() * scale)),
+                                     Qt::IgnoreAspectRatio,
+                                     Qt::SmoothTransformation);
+        if (renderCapture(native, selection, {}, BackgroundStyle::None) !=
+            expected) {
+          qCritical() << "Native fractional crop mismatch" << scale << rounding;
+          return 125;
+        }
+      }
+    }
+  }
   if (!runBackdropParityChecks(snapshotError)) {
     qCritical().noquote() << snapshotError;
     return 124;
@@ -2699,7 +2762,10 @@ int main(int argc, char **argv) {
     QTest::mouseMove(&quickEditor, QPoint(650, 470), 20);
     QTest::mouseRelease(&quickEditor, Qt::LeftButton, Qt::NoModifier,
                         QPoint(650, 470));
-    application.processEvents();
+    if (!QTest::qWaitFor([&] { return !quickEditor.isVisible(); }, 10000)) {
+      qWarning("Quick-save editor did not complete output");
+      return 74;
+    }
     const QStringList files =
         QDir(savedRoot).entryList({QStringLiteral("*.png")}, QDir::Files);
     if (quickEditor.isVisible() || files.size() != 1 ||
@@ -3530,7 +3596,8 @@ int main(int argc, char **argv) {
         // Open app follows Save, before Cutout and Close: button index 19.
         QTest::mouseClick(&openEditor, Qt::LeftButton, Qt::NoModifier,
                           QPoint(60 + 764 + 18, 167));
-        application.processEvents();
+        if (!QTest::qWaitFor([&] { return !openEditor.outputPending(); }, 10000))
+          return 111;
         QStringList after = QDir(exportRoot.path()).entryList(
             {QStringLiteral("*.png")}, QDir::Files);
         for (const QString &existing : before)
@@ -3605,8 +3672,8 @@ int main(int argc, char **argv) {
     // Full 800×600 image fits available height: toolbar is above image at y=10.
     QTest::mouseClick(&blockedEditor, Qt::LeftButton, Qt::NoModifier,
                       QPoint(60 + 764 + 18, 28));
-    application.processEvents();
-    QTest::qWait(100);
+    if (!QTest::qWaitFor([&] { return !blockedEditor.outputPending(); }, 10000))
+      return 117;
     if (QFileInfo::exists(record) || !blockedEditor.isVisible() ||
         QApplication::clipboard()->text() != clipboardSentinel)
       return 117;
@@ -3634,7 +3701,9 @@ int main(int argc, char **argv) {
     if (snapshotBeforeSave.isNull())
       return 59;
     QTest::keyClick(&finishEditor, Qt::Key_S, Qt::ControlModifier);
-    application.processEvents();
+    if (!QTest::qWaitFor([&] { return !finishEditor.outputPending(); }, 10000) ||
+        !finishEditor.waitForSnapshot())
+      return 60;
     const QStringList savedFiles =
         QDir(QDir(outputRoot).filePath(QStringLiteral("saved")))
             .entryList({QStringLiteral("*.png")}, QDir::Files);

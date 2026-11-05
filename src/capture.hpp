@@ -107,15 +107,21 @@ pickWindowTarget(WindowTarget &window, QString &error,
 [[nodiscard]] CaptureOutcome
 captureWindowSurface(const WindowTarget &window, QImage &image, QString &error,
                      const std::atomic_bool *termination = nullptr);
+/** Outward-rounded native pixel bounds for a logical selection. */
+[[nodiscard]] QRect capturePixelSelection(const CaptureData &capture,
+                                         const QRectF &selection);
 [[nodiscard]] QImage renderCapture(const CaptureData &capture,
                                    const QRectF &selection,
                                    const QVector<Annotation> &annotations,
                                    BackgroundStyle backgroundStyle);
-/** Loads the current Wayland clipboard image. */
-[[nodiscard]] bool loadClipboardImage(QImage &image, QString &error);
+inline constexpr qint64 kMaxClipboardImageBytes = qint64(256) * 1024 * 1024;
+/** Loads a clipboard image, limiting encoded bytes, not decoded image memory. */
+[[nodiscard]] bool loadClipboardImage(
+    QImage &image, QString &error,
+    qint64 maxImageBytes = kMaxClipboardImageBytes);
 [[nodiscard]] bool copyPngFileToClipboard(const QString &path, QString &error);
 [[nodiscard]] bool quickOutput(const QImage &image, QuickOutputMode mode,
-                               QString &error);
+                               QString &error, bool notify = false);
 [[nodiscard]] bool copyTextToClipboard(const QString &text, QString &error);
 void paintAnnotation(QPainter &painter, const Annotation &annotation);
 [[nodiscard]] QPainterPath spotlightPath(const Annotation &annotation);

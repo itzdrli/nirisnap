@@ -3,6 +3,7 @@
 #include "editor.hpp"
 #include "instance-lock.hpp"
 #include "pin.hpp"
+#include "output.hpp"
 
 #include <LayerShellQt/Window>
 
@@ -155,6 +156,25 @@ int main(int argc, char **argv) {
       QStringLiteral("Show an image as a pinned always-visible layer."),
       QStringLiteral("path"));
   parser.addOption(pinOption);
+  const QCommandLineOption recentOption(
+      QStringLiteral("recent"), QStringLiteral("Edit a retained capture."),
+      QStringLiteral("id"));
+  const QCommandLineOption notifyOption(
+      QStringLiteral("notify"),
+      QStringLiteral("Use Open/Edit notifications instead of output previews."));
+  QCommandLineOption previewOption(QStringLiteral("preview"), QString(),
+                                   QStringLiteral("path"));
+  QCommandLineOption notificationOption(QStringLiteral("notify-capture"), QString(),
+                                        QStringLiteral("path"));
+  QCommandLineOption recentIdOption(QStringLiteral("recent-id"), QString(),
+                                    QStringLiteral("id"));
+  QCommandLineOption monitorOption(QStringLiteral("handoff-monitor"), QString(),
+                                   QStringLiteral("name"));
+  for (QCommandLineOption *option : {&previewOption, &notificationOption,
+                                     &recentIdOption, &monitorOption})
+    option->setFlags(QCommandLineOption::HiddenFromHelp);
+  parser.addOptions({recentOption, notifyOption, previewOption,
+                     notificationOption, recentIdOption, monitorOption});
   parser.addPositionalArgument(
       QStringLiteral("target"),
       QStringLiteral("Capture mode (smart, region, windows, fullscreen) or the "
@@ -171,7 +191,24 @@ int main(int argc, char **argv) {
     qCritical() << "The --pin option requires a non-empty path";
     return 2;
   }
+  for (const QCommandLineOption &option : {recentOption, previewOption,
+                                          notificationOption, recentIdOption,
+                                          monitorOption}) {
+    if (parser.isSet(option) && parser.value(option).isEmpty()) {
+      qCritical() << "Option requires a non-empty value:" << option.names().first();
+      return 2;
+    }
+  }
+  for (const QCommandLineOption &option : {recentOption, recentIdOption}) {
+    if (parser.isSet(option) && !validRecentCaptureId(parser.value(option))) {
+      qCritical() << "Invalid recent capture ID";
+      return 2;
+    }
+  }
   const bool clipboardInput = parser.isSet(clipboardOption);
+  const bool recentInput = parser.isSet(recentOption);
+  const bool notifyOutput = parser.isSet(notifyOption);
+  const QString handoffMonitor = parser.value(monitorOption);
 
   QuickOutputMode quickOutputMode = QuickOutputMode::None;
   if (parser.isSet(copyOption) && parser.isSet(saveOption))
@@ -190,17 +227,31 @@ int main(int argc, char **argv) {
     captureMode = CaptureEditor::CaptureMode::Window;
 
   const QStringList positional = parser.positionalArguments();
-  if (parser.isSet(pinOption)) {
-    if (!filePath.isEmpty() || clipboardInput || requestedModes > 0 ||
-        !positional.isEmpty() || quickOutputMode != QuickOutputMode::None) {
-      qCritical()
-          << "Pinned mode cannot be combined with capture or edit targets";
+  const int helperModes = parser.isSet(pinOption) + parser.isSet(previewOption) +
+                          parser.isSet(notificationOption);
+  if (helperModes > 0) {
+    if (helperModes != 1 || !filePath.isEmpty() || clipboardInput || recentInput ||
+        requestedModes > 0 || !positional.isEmpty() || notifyOutput ||
+        quickOutputMode != QuickOutputMode::None) {
+      qCritical() << "Pin, preview and notification modes require a single target";
       return 2;
     }
-    QString pinPath = QUrl(parser.value(pinOption)).toLocalFile();
-    if (pinPath.isEmpty())
-      pinPath = parser.value(pinOption);
-    return runPinnedCapture(pinPath);
+    const QString argument = parser.isSet(pinOption) ? parser.value(pinOption)
+                             : parser.isSet(previewOption) ? parser.value(previewOption)
+                                                          : parser.value(notificationOption);
+    QString path = QUrl(argument).toLocalFile();
+    if (path.isEmpty())
+      path = argument;
+    if (parser.isSet(notificationOption))
+      return runCaptureNotification(path, parser.value(recentIdOption), handoffMonitor);
+    return runPinnedCapture(path, PinOptions{parser.isSet(previewOption) ? 7000 : 0,
+                                             parser.value(recentIdOption), handoffMonitor});
+  }
+  if (parser.isSet(recentIdOption) ||
+      (recentInput && (!filePath.isEmpty() || clipboardInput || requestedModes > 0 ||
+                       !positional.isEmpty() || quickOutputMode != QuickOutputMode::None))) {
+    qCritical() << "Recent capture options cannot be combined with another target";
+    return 2;
   }
   if (positional.size() > 1) {
     qCritical() << "Only one capture target may be specified";
@@ -240,7 +291,11 @@ int main(int argc, char **argv) {
     qCritical() << "Clipboard input cannot be combined with another target";
     return 2;
   }
-  const bool editingImage = clipboardInput || !filePath.isEmpty();
+  const bool editingImage = clipboardInput || recentInput || !filePath.isEmpty();
+  if (parser.isSet(monitorOption) && !editingImage) {
+    qCritical() << "Monitor handoff requires an image input";
+    return 2;
+  }
   const bool nativeWindowCapture =
       !editingImage && captureMode == CaptureEditor::CaptureMode::Window;
   if (editingImage && quickOutputMode != QuickOutputMode::None) {
@@ -251,6 +306,18 @@ int main(int argc, char **argv) {
   if (!loadCaptureFonts())
     return 1;
   application.setQuitOnLastWindowClosed(true);
+
+  std::optional<CaptureDocument> restoredDocument;
+  if (recentInput) {
+    CaptureDocument document;
+    RecentCapture recent;
+    QString error;
+    if (!loadRecentCapture(parser.value(recentOption), document, recent, error)) {
+      qCritical().noquote() << error;
+      return 1;
+    }
+    restoredDocument = std::move(document);
+  }
 
   const QString runtime = secureRuntimeDirectory();
   if (runtime.isEmpty()) {
@@ -280,7 +347,11 @@ int main(int argc, char **argv) {
 
   CaptureData capture;
   QString error;
-  if (editingImage) {
+  if (restoredDocument) {
+    capture = restoredDocument->capture;
+    capture.monitor.name = handoffMonitor;
+    captureMode = CaptureEditor::CaptureMode::File;
+  } else if (editingImage) {
     QImage image;
     QString inputName;
     if (clipboardInput) {
@@ -306,6 +377,7 @@ int main(int argc, char **argv) {
     }
     capture.source = image;
     capture.previewSize = image.size();
+    capture.monitor.name = handoffMonitor;
     capture.monitor.scale = 1.0;
     capture.monitor.pixelSize = image.size();
     capture.monitor.geometry = QRect(QPoint(0, 0), image.size());
@@ -343,7 +415,7 @@ int main(int argc, char **argv) {
     capture.monitor.pixelSize = capture.source.size();
     capture.monitor.geometry = QRect(QPoint(), capture.source.size());
     if (quickOutputMode != QuickOutputMode::None) {
-      if (!quickOutput(capture.source, quickOutputMode, error)) {
+      if (!quickOutput(capture.source, quickOutputMode, error, notifyOutput)) {
         qCritical().noquote() << error;
         return 1;
       }
@@ -378,11 +450,15 @@ int main(int argc, char **argv) {
 
   CaptureEditor editor(std::move(capture), captureMode, editorQuickOutput,
                        &terminationRequested);
+  editor.setOutputFeedback(notifyOutput ? OutputFeedback::Notification
+                                        : OutputFeedback::Preview);
+  if (restoredDocument)
+    editor.restoreDocument(*restoredDocument);
   if (instantFullscreenOutput)
     editor.setSuppressSnapshots(true);
   QObject::connect(&editor, &CaptureEditor::captureReady, &editor,
                    [&editor, &terminationRequested, instantFullscreenOutput,
-                    quickOutputMode](bool ok, const QString &error) {
+                    quickOutputMode, notifyOutput](bool ok, const QString &error) {
                      if (terminationRequested.load(std::memory_order_acquire)) {
                        QCoreApplication::quit();
                        return;
@@ -401,7 +477,7 @@ int main(int argc, char **argv) {
                                    data,
                                    QRectF(QPointF(), data.previewSize), {},
                                    BackgroundStyle::None),
-                               quickOutputMode, outputError)) {
+                               quickOutputMode, outputError, notifyOutput)) {
                          qCritical().noquote() << outputError;
                          QCoreApplication::exit(1);
                          return;

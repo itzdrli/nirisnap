@@ -1,5 +1,6 @@
 /** @fileoverview Captures, renders, saves, and shares screenshots. */
 #include "capture.hpp"
+#include "output.hpp"
 
 #include <QBuffer>
 #include <QCoreApplication>
@@ -94,6 +95,7 @@ struct ProcessResult {
   QByteArray error;
   int exitCode = -1;
   bool finished = false;
+  bool outputTooLarge = false;
 };
 
 ProcessResult runProcess(
@@ -125,7 +127,8 @@ ProcessResult runProcess(
  */
 ProcessResult runStreamingProcess(const QString &program,
                                   const QStringList &arguments,
-                                  qsizetype expectedBytes, int timeoutMs) {
+                                  qsizetype expectedBytes, int timeoutMs,
+                                  qint64 maxOutputBytes = -1) {
   QProcess process;
   process.setProcessChannelMode(QProcess::SeparateChannels);
   process.start(program, arguments, QIODevice::ReadOnly);
@@ -133,9 +136,17 @@ ProcessResult runStreamingProcess(const QString &program,
     return {{}, process.errorString().toUtf8(), -1, false};
 
   QByteArray output;
-  output.reserve(std::max<qsizetype>(expectedBytes, 0));
-  const auto drain = [&process, &output] {
+  output.reserve(std::max<qsizetype>(
+      maxOutputBytes < 0 ? expectedBytes
+                         : std::min<qint64>(expectedBytes, maxOutputBytes),
+      0));
+  bool outputTooLarge = false;
+  const auto drain = [&process, &output, &outputTooLarge, maxOutputBytes] {
     const qint64 available = process.bytesAvailable();
+    if (maxOutputBytes >= 0 && available > maxOutputBytes - output.size()) {
+      outputTooLarge = true;
+      return;
+    }
     if (available <= 0)
       return;
     const qsizetype offset = output.size();
@@ -149,16 +160,21 @@ ProcessResult runStreamingProcess(const QString &program,
   const auto remainingMs = [&clock, timeoutMs] {
     return std::max<qint64>(0, timeoutMs - clock.elapsed());
   };
-  while (remainingMs() > 0 &&
+  while (!outputTooLarge && remainingMs() > 0 &&
          process.waitForReadyRead(static_cast<int>(remainingMs())))
     drain();
-
-  const bool finished =
-      process.state() == QProcess::NotRunning ||
-      process.waitForFinished(static_cast<int>(remainingMs()));
-  if (!finished)
-    process.kill();
   drain();
+  if (outputTooLarge) {
+    process.kill();
+    process.waitForFinished(1000);
+    return {{}, {}, -1, false, true};
+  }
+
+  const bool finished = process.state() == QProcess::NotRunning;
+  if (!finished) {
+    process.kill();
+    process.waitForFinished(1000);
+  }
   return {std::move(output), process.readAllStandardError(),
           finished ? process.exitCode() : -1, finished};
 }
@@ -583,7 +599,9 @@ void applyRedactions(QImage &image, const QVector<Annotation> &annotations,
   }
 }
 
-QRect pixelSelection(const CaptureData &capture, const QRectF &selection) {
+} // namespace
+
+QRect capturePixelSelection(const CaptureData &capture, const QRectF &selection) {
   const QRectF bounded = selection.normalized().intersected(
       QRectF(QPointF(), capture.previewSize));
   const qreal scaleX =
@@ -604,8 +622,6 @@ QRect pixelSelection(const CaptureData &capture, const QRectF &selection) {
                  capture.source.height());
   return QRect(QPoint(left, top), QPoint(right - 1, bottom - 1));
 }
-
-} // namespace
 
 void paintAnnotation(QPainter &painter, const Annotation &annotation) {
   drawAnnotation(painter, annotation);
@@ -974,7 +990,7 @@ bool captureFocusedMonitor(CaptureData &capture, bool includeWindows,
 QImage renderCapture(const CaptureData &capture, const QRectF &selection,
                      const QVector<Annotation> &annotations,
                      BackgroundStyle backgroundStyle) {
-  const QRect pixels = pixelSelection(capture, selection);
+  const QRect pixels = capturePixelSelection(capture, selection);
   if (pixels.isEmpty())
     return {};
 
@@ -985,6 +1001,16 @@ QImage renderCapture(const CaptureData &capture, const QRectF &selection,
   const qreal sourceScaleY =
       capture.source.height() / static_cast<qreal>(capture.previewSize.height());
   const bool highDpi = capture.monitor.scale > 1.0;
+  const QSize nativeSize(
+      qRound(capture.previewSize.width() * capture.monitor.scale),
+      qRound(capture.previewSize.height() * capture.monitor.scale));
+  const bool nativeDensity =
+      !highDpi || (std::abs(capture.source.width() - nativeSize.width()) <= 1 &&
+                  std::abs(capture.source.height() - nativeSize.height()) <= 1);
+  // Keep rounded native edges intact; other densities still need normalization.
+  if (nativeDensity && annotations.isEmpty() &&
+      backgroundStyle == BackgroundStyle::None)
+    return cropped;
   const qreal scaleX = highDpi ? capture.monitor.scale : sourceScaleX;
   const qreal scaleY = highDpi ? capture.monitor.scale : sourceScaleY;
   const QPointF sourceOriginOffset(
@@ -1053,7 +1079,7 @@ QImage renderCapture(const CaptureData &capture, const QRectF &selection,
 
 QImage renderSelectionBase(const CaptureData &capture, const QRectF &selection,
                            const QSize &targetSize) {
-  const QRect pixels = pixelSelection(capture, selection);
+  const QRect pixels = capturePixelSelection(capture, selection);
   if (pixels.isEmpty() || targetSize.isEmpty())
     return {};
   QImage cropped = capture.source.copy(pixels).convertToFormat(
@@ -1077,7 +1103,7 @@ QImage applyRedactionsScaled(QImage image, const QVector<Annotation> &redactions
   return image;
 }
 
-bool loadClipboardImage(QImage &image, QString &error) {
+bool loadClipboardImage(QImage &image, QString &error, qint64 maxImageBytes) {
   image = {};
   error.clear();
 
@@ -1117,16 +1143,23 @@ bool loadClipboardImage(QImage &image, QString &error) {
   }
 
   bool receivedImageData = false;
+  bool refusedTooLarge = false;
   QString readError;
   for (const QString &mimeType : imageTypes) {
-    const ProcessResult pasted = runProcess(
+    const ProcessResult pasted = runStreamingProcess(
         QStringLiteral("wl-paste"),
         {QStringLiteral("--no-newline"), QStringLiteral("--type"), mimeType},
-        {}, 5000);
+        0, 5000, std::max<qint64>(0, maxImageBytes));
+    if (pasted.outputTooLarge) {
+      refusedTooLarge = true;
+      continue;
+    }
     if (!pasted.finished || pasted.exitCode != 0) {
       const QString detail = QString::fromUtf8(pasted.error).trimmed();
       if (!detail.isEmpty())
         readError = detail;
+      else if (!pasted.finished)
+        readError = QStringLiteral("clipboard image transfer timed out");
       continue;
     }
     receivedImageData = true;
@@ -1135,6 +1168,11 @@ bool loadClipboardImage(QImage &image, QString &error) {
       return true;
   }
 
+  if (refusedTooLarge) {
+    error = QStringLiteral("Clipboard image is too large to open (over %1 bytes)")
+                .arg(std::max<qint64>(0, maxImageBytes));
+    return false;
+  }
   if (!receivedImageData) {
     error = readError.isEmpty()
                 ? QStringLiteral("Could not read clipboard image")
@@ -1160,35 +1198,28 @@ bool copyPngFileToClipboard(const QString &path, QString &error) {
   return copyToWaylandClipboard(QStringLiteral("image/png"), png, error);
 }
 
-bool quickOutput(const QImage &image, QuickOutputMode mode, QString &error) {
+bool quickOutput(const QImage &image, QuickOutputMode mode, QString &error,
+                 bool notify) {
   if (image.isNull() || mode == QuickOutputMode::None) {
     error = QStringLiteral("Could not prepare screenshot snapshot");
     return false;
   }
-  const QString path = temporarySnapshotPath();
-  if (path.isEmpty() || !saveTemporarySnapshot(image, path, error))
-    return false;
-
-  if (mode == QuickOutputMode::Copy || mode == QuickOutputMode::Both) {
-    if (!copyPngFileToClipboard(path, error)) {
-      QFile::remove(path);
-      return false;
-    }
-  }
-  if (mode == QuickOutputMode::Save || mode == QuickOutputMode::Both) {
-    const QString saved = moveSnapshotToScreenshots(path, error);
-    if (saved.isEmpty())
-      return false;
-    if (mode == QuickOutputMode::Save)
-      sendCaptureNotification(QStringLiteral("Screenshot saved"), saved);
-    else
-      sendCaptureNotification(QStringLiteral("Screenshot saved and copied"),
-                              saved);
-  } else {
-    QFile::remove(path);
-    sendCaptureNotification(QStringLiteral("Screenshot copied to clipboard"));
-  }
-  return true;
+  CaptureDocument document;
+  document.capture.source = image;
+  document.capture.previewSize = image.size();
+  document.capture.monitor.pixelSize = image.size();
+  document.capture.monitor.geometry = image.rect();
+  document.selection = image.rect();
+  const OutputAction action = mode == QuickOutputMode::Copy ? OutputAction::CopyOnly
+                              : mode == QuickOutputMode::Save ? OutputAction::Save
+                                                             : OutputAction::Both;
+  const OutputResult result = completeCapture(
+      document, action, {},
+      notify ? OutputFeedback::Notification : OutputFeedback::None);
+  error = result.error;
+  if (!result.warning.isEmpty())
+    qWarning().noquote() << result.warning;
+  return result.completed;
 }
 
 QString moveSnapshotToScreenshots(const QString &sourcePath, QString &error) {
