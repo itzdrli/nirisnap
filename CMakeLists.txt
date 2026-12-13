@@ -23,6 +23,8 @@ qt_add_executable(nirisnap
   src/pin-layout.hpp
   src/capture.cpp
   src/capture.hpp
+  src/dms.cpp
+  src/dms.hpp
   src/eyedropper.cpp
   src/eyedropper.hpp
   src/surface-capture.cpp
@@ -69,6 +71,8 @@ qt_add_executable(nirisnap-smoke
   src/cli-path.hpp
   src/capture.cpp
   src/capture.hpp
+  src/dms.cpp
+  src/dms.hpp
   src/surface-capture.cpp
   src/editor.cpp
   src/editor.hpp
@@ -119,6 +123,12 @@ install(FILES nirisnap.desktop
 install(DIRECTORY plugin/nirisnap
   DESTINATION "${CMAKE_INSTALL_DATADIR}/nirisnap/noctalia-plugin"
 )
+install(DIRECTORY plugin/dms/nirisnap
+  DESTINATION "${CMAKE_INSTALL_DATADIR}/nirisnap/dms-plugin"
+)
 install(FILES packaging/nirisnap-keybinds.kdl
+  DESTINATION "${CMAKE_INSTALL_DATADIR}/nirisnap"
+)
+install(PROGRAMS packaging/nirisnap-ocr.py
   DESTINATION "${CMAKE_INSTALL_DATADIR}/nirisnap"
 )

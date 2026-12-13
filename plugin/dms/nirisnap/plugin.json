@@ -1,0 +1,18 @@
+{
+  "id": "nirisnap",
+  "name": "Nirisnap",
+  "description": "Windows 风格原地框选截图、基础打码标注、贴图与一键 OCR（专为 Niri + DMS 优化）",
+  "version": "1.22.0",
+  "author": "Nirisnap",
+  "type": "composite",
+  "capabilities": ["dankbar-widget", "control-center", "daemon"],
+  "icon": "screenshot_region",
+  "components": {
+    "widget": "./NirisnapWidget.qml",
+    "daemon": "./NirisnapDaemon.qml"
+  },
+  "settings": "./NirisnapSettings.qml",
+  "requires_dms": ">=2.0.0",
+  "dependencies": ["nirisnap", "grim", "wl-clipboard"],
+  "permissions": ["settings_read", "settings_write", "process"]
+}

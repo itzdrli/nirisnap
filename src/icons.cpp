@@ -8,9 +8,19 @@
 void drawToolbarIcon(QPainter &painter, const QRectF &bounds,
                      const QString &action, const QString &label,
                      const QColor &color) {
-  if (action == QStringLiteral("size")) {
+  if (action == QStringLiteral("size") || action == QStringLiteral("text-pill")) {
     painter.setPen(color);
     painter.drawText(bounds, Qt::AlignCenter, label);
+    return;
+  }
+  if (action.startsWith(QStringLiteral("size-dot-"))) {
+    const int idx = action.sliced(9).toInt();
+    const qreal radius = idx == 0 ? 2.5 : (idx == 1 ? 4.2 : 6.0);
+    painter.save();
+    painter.setPen(Qt::NoPen);
+    painter.setBrush(color);
+    painter.drawEllipse(bounds.center(), radius, radius);
+    painter.restore();
     return;
   }
 
@@ -236,6 +246,40 @@ void drawToolbarIcon(QPainter &painter, const QRectF &bounds,
     painter.drawRoundedRect(QRectF(8, 4, 8, 6), 2, 2);
     painter.drawLine(QPointF(5, 10), QPointF(19, 10));
     painter.drawLine(QPointF(12, 10), QPointF(12, 20));
+  } else if (action == QStringLiteral("check")) {
+    painter.setPen(QPen(color, 2.5, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+    painter.drawPolyline(QPolygonF{{5.0, 12.5}, {10.0, 17.5}, {19.5, 7.0}});
+  } else if (action == QStringLiteral("redact-rect")) {
+    // Soft frosted blur rectangle icon (dashed soft frame + translucent inner fill)
+    QColor soft = color;
+    soft.setAlpha(95);
+    painter.setPen(QPen(color, 1.8, Qt::DashLine, Qt::RoundCap, Qt::RoundJoin));
+    painter.setBrush(soft);
+    painter.drawRoundedRect(QRectF(4, 4, 16, 16), 3, 3);
+  } else if (action == QStringLiteral("redact-brush")) {
+    QPainterPath stroke;
+    stroke.moveTo(4, 18);
+    stroke.cubicTo(8, 9, 13, 17, 19, 6);
+    QColor halo = color;
+    halo.setAlpha(90);
+    painter.setPen(QPen(halo, 6.0, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+    painter.drawPath(stroke);
+    painter.setPen(QPen(color, 2.2, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+    painter.drawPath(stroke);
+  } else if (action == QStringLiteral("redact-mosaic")) {
+    painter.drawRoundedRect(QRectF(4, 4, 16, 16), 2, 2);
+    painter.setPen(Qt::NoPen);
+    painter.setBrush(color);
+    for (int y = 6; y <= 14; y += 4) {
+      for (int x = 6; x <= 14; x += 4) {
+        if (((x + y) / 4) % 2 == 0)
+          painter.drawRect(QRectF(x, y, 4, 4));
+      }
+    }
+  } else if (action == QStringLiteral("redact-solid")) {
+    painter.setPen(Qt::NoPen);
+    painter.setBrush(color);
+    painter.drawRoundedRect(QRectF(4, 5, 16, 14), 2.5, 2.5);
   } else if (action == QStringLiteral("close")) {
     painter.drawLine(QPointF(6, 6), QPointF(18, 18));
     painter.drawLine(QPointF(18, 6), QPointF(6, 18));

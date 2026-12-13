@@ -39,11 +39,11 @@ struct CaptureData {
 enum class BackgroundStyle { None, Aurora, Sunset, Lagoon, Violet };
 inline constexpr qreal kCaptureBackgroundMargin = 64.0;
 inline constexpr qreal kCaptureBackgroundRadius = 14.0;
-enum class QuickOutputMode { None, Copy, Save, Both };
+enum class QuickOutputMode { None, Copy, Save, Both, Ocr };
 enum class CaptureOutcome { Success, Cancelled, Error };
 
 enum class SpotlightShape { Ellipse, Rectangle, RoundedRectangle };
-enum class RedactionStyle { Solid, Pixelate };
+enum class RedactionStyle { Blur, Solid, Pixelate };
 
 struct Annotation {
   enum class Kind {
@@ -165,6 +165,7 @@ void prunePinnedSnapshots();
  */
 [[nodiscard]] bool saveTemporarySnapshot(const QImage &image, QString path,
                                          QString &error, int quality = -1);
+[[nodiscard]] QString defaultOcrLanguages();
 [[nodiscard]] QString recognizeText(const QImage &image, QString &error);
 void sendCaptureNotification(const QString &message,
                              const QString &imagePath = {});

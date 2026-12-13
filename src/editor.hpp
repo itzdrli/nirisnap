@@ -2,6 +2,7 @@
 
 #include "capture.hpp"
 
+#include <QElapsedTimer>
 #include <QFutureWatcher>
 #include <QLineEdit>
 #include <QPixmap>
@@ -11,8 +12,8 @@ class QKeyEvent;
 class QMouseEvent;
 class QPaintEvent;
 class QWheelEvent;
-
 class QPainter;
+
 class CaptureEditor final : public QWidget {
   Q_OBJECT
 public:
@@ -29,30 +30,15 @@ signals:
   void captureReady(bool ok, const QString &error);
 
 public:
-  /**
-   * Kicks off the monitor pixel capture in the background. The overlay stays
-   * interactive (showing a "Capturing…" state) until it lands, then emits
-   * captureReady. Safe to call once, before entering the event loop. Window
-   * discovery runs alongside the grab and is skipped when `includeWindows` is
-   * false, for callers that never show the overlay.
-   */
   void startCapture(CaptureMode mode, bool includeWindows);
-  /**
-   * Blocks until the in-flight snapshot persistence has drained, letting the
-   * event loop run meanwhile. Returns whether the last write succeeded.
-   * Used by finish() and the headless smoke suite.
-   */
   bool waitForSnapshot();
-  /** Renders the current selection and layer data for headless verification. */
   [[nodiscard]] QImage renderCurrentOutput() const;
-  /** Current monitor data (background capture may be in flight). */
   const CaptureData &captureData() const { return capture_; }
-
-  /**
-   * Disables working-snapshot persistence. The hidden editor behind instant
-   * fullscreen quick output has no overlay to check, so persisting a snapshot
-   * for it would render the full capture for nothing and stall process exit.
-   */
+  [[nodiscard]] QRectF currentSelection() const { return selection_; }
+  [[nodiscard]] QRectF currentEditImageRect() const { return editImageRect(); }
+  [[nodiscard]] QRectF currentToolbarRect() const {
+    return floatingToolbarRect();
+  }
   void setSuppressSnapshots(bool suppress) { suppressSnapshots_ = suppress; }
 
 protected:
@@ -89,6 +75,7 @@ private:
   enum class Interaction {
     None,
     Move,
+    MoveSelection,
     ResizeStart,
     ResizeEnd,
     CropTopLeft,
@@ -107,11 +94,13 @@ private:
     QString label;
     QString tooltip;
     QColor color;
+    bool isSubBar = false;
   };
 
   struct OcrResult {
     QString text;
     QString error;
+    bool closeOnSuccess = false;
   };
 
   struct EditState {
@@ -123,6 +112,12 @@ private:
     QVector<int> selectedAnnotations;
     int nextMarker = 1;
   };
+
+  [[nodiscard]] bool isInPlaceMode() const;
+  [[nodiscard]] bool hasSubToolbar() const;
+  [[nodiscard]] QRectF floatingToolbarRect() const;
+  [[nodiscard]] QRectF subToolbarRect() const;
+  [[nodiscard]] QVector<qreal> toolbarDividerXs() const;
 
   [[nodiscard]] QRectF annotationBounds(const Annotation &annotation) const;
   [[nodiscard]] QRectF selectedAnnotationsBounds() const;
@@ -136,9 +131,6 @@ private:
   [[nodiscard]] int hoveredSpotlightAt(const QPointF &position) const;
   [[nodiscard]] QRectF normalizedSelection(const QPointF &first,
                                            const QPointF &second) const;
-  [[nodiscard]] QRectF colorPaletteRect() const;
-  [[nodiscard]] QRectF customColorPanelRect() const;
-  [[nodiscard]] QRectF textSizePanelRect() const;
   [[nodiscard]] QVector<QRectF> cropHandleRects() const;
   [[nodiscard]] int cropHandleAt(const QPointF &point) const;
   [[nodiscard]] QRectF editImageRect() const;
@@ -156,13 +148,13 @@ private:
   [[nodiscard]] QRect cutoutStrip(const QPointF &end) const;
   void cutout(const QPointF &end);
   void acceptText();
-  void applyCustomColor(const QPointF &position);
   void applyEditState(const EditState &state);
   void cancelActiveDragForHistory();
   void beginText(const QPointF &point, int annotationIndex = -1);
   void chooseWindow(int index);
   [[nodiscard]] EditState editState() const;
-  void enterEdit(QString status);
+  void enterEdit(QString status = {});
+  void resetToSelectPhase();
   void scheduleSnapshot();
   void startSnapshotRender();
   void pinSnapshot();
@@ -176,22 +168,26 @@ private:
   void handleToolbar(const QString &action);
   void paintEdit(QPainter &painter);
   void paintSelect(QPainter &painter);
+  void paintMagnifier(QPainter &painter, const QPointF &focusPoint) const;
+  void paintSizeBadge(QPainter &painter, const QRectF &box,
+                      const QString &prefix = {}) const;
   void refreshBackdropCache();
-  void runOcr(const QRectF &localSelection = {});
-  void setStatus(QString status);
+  void runOcr(const QRectF &localSelection = {}, bool closeOnSuccess = true);
+  void setStatus(QString status, int durationMs = 2200);
   void scaleSelectedAnnotation(qreal factor);
+  void nudgeSelectionOrAnnotation(int dx, int dy, bool resizeEdge);
   void undoEdit();
   void updatePointerCursor();
 
   CaptureData capture_;
+  CaptureMode initialMode_ = CaptureMode::Region;
   Phase phase_ = Phase::Select;
   Tool tool_ = Tool::Select;
   Tool toolBeforeEyedropper_ = Tool::Select;
-  // Launch-chord releases may go to compositor; trust pointers after a key
-  // event.
   bool modifiersSeen_ = false;
   QRectF selection_;
   QPointF dragStart_;
+  bool pressMoved_ = false;
   QRectF originalSelection_;
   QRectF cropDragImageRect_;
   QRectF marqueeRect_;
@@ -203,47 +199,39 @@ private:
   Interaction interaction_ = Interaction::None;
   QVector<QPointF> freehandPoints_;
   bool windowMode_ = false;
+  bool showHelpOverlay_ = false;
   BackgroundStyle backgroundStyle_ = BackgroundStyle::None;
   bool busy_ = false;
-  bool colorPaletteOpen_ = false;
-  bool customColorPickerOpen_ = false;
   bool usingCustomColor_ = false;
   int hoveredWindow_ = -1;
   int colorIndex_ = 0;
-  QColor customColor_ = QColor(QStringLiteral("#ff375f"));
-  qreal customHue_ = 0.98;
+  QColor customColor_ = QColor(QStringLiteral("#ff3b30"));
   int nextMarker_ = 1;
+  int strokeSizeIndex_ = 1;
   qreal annotationSize_ = 4.0;
   int textSizeIndex_ = 1;
   qreal spotlightMagnification_ = 2.0;
   SpotlightShape spotlightShape_ = SpotlightShape::Ellipse;
-  RedactionStyle redactionStyle_ = RedactionStyle::Pixelate;
+  RedactionStyle redactionStyle_ = RedactionStyle::Blur;
+  bool redactBrushMode_ = false;
   quint32 activeRedactionSeed_ = 0;
   QRectF cachedRedactionSelection_;
   QVector<Annotation> cachedCommittedRedactions_;
-  // Committed redaction layer at display resolution. Live drag paints the
-  // in-progress rect on a copy so committed blocks are not rebuilt per move.
   QImage redactionLayerCache_;
-  // Display-resolution selection image reused across redaction drag frames.
   QImage redactionBase_;
   QSize redactionBaseSize_;
   bool redactionBaseStale_ = true;
-  // Select-phase capture scaled once per source, widget size, and DPR.
   QPixmap backdrop_;
   QPixmap dimmedBackdrop_;
   QSize backdropSize_;
   qreal backdropRatio_ = 0.0;
   qint64 backdropKey_ = 0;
-  // Background/gui-thread snapshot persistence with latest-wins coalescing.
   QFutureWatcher<bool> snapshotWatcher_;
   bool snapshotBusy_ = false;
   bool snapshotDirty_ = false;
   bool snapshotWriteOk_ = true;
-  // Set once finish() runs: the working snapshot becomes the exported file and
-  // is written at default PNG compression instead of the fast edit encoding.
   bool snapshotOutputRequested_ = false;
   bool suppressSnapshots_ = false;
-  // Background monitor capture fed to CaptureEditor::CaptureMode dispatch.
   struct CaptureJob {
     bool ok = false;
     CaptureData capture;
@@ -253,7 +241,6 @@ private:
   bool capturePending_ = false;
   bool captureStarted_ = false;
   CaptureMode pendingMode_ = CaptureMode::Region;
-  // Background clean window surface capture.
   struct WindowJob {
     CaptureOutcome outcome = CaptureOutcome::Error;
     QImage image;
@@ -262,10 +249,10 @@ private:
   };
   QFutureWatcher<WindowJob> windowWatcher_;
   bool windowPending_ = false;
-  // Background render for --pin.
   QFutureWatcher<QImage> pinWatcher_;
   bool pinPending_ = false;
   QString pendingPinPath_;
+  QRect pendingPinGeometry_;
   QVector<Annotation> annotations_;
   int selectedAnnotation_ = -1;
   int editingAnnotation_ = -1;
@@ -279,13 +266,14 @@ private:
   QuickOutputMode quickOutputMode_ = QuickOutputMode::None;
   const std::atomic_bool *termination_ = nullptr;
   int pinCount_ = 0;
-  QString status_ =
-      QStringLiteral("Drag to select an area · Space selects a window");
+  QString status_;
+  QElapsedTimer statusTimer_;
+  int statusDurationMs_ = 0;
   QLineEdit *textEditor_ = nullptr;
   QPointF textPoint_;
   QVector<Annotation> originalSelectedAnnotations_;
   QVector<int> selectedAnnotations_;
-  qreal textSize_ = 4.0;
+  qreal textSize_ = 5.0;
   QColor textColor_;
   QFutureWatcher<OcrResult> ocrWatcher_;
 };

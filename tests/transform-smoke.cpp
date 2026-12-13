@@ -166,6 +166,7 @@ bool runTransformSmoke(QString &error) {
   qputenv("NIRISNAP_TEST_OCR_LOG", ocrLogPath.toUtf8());
   qputenv("NIRISNAP_TEST_OCR_INPUT", ocrInputPath.toUtf8());
   qputenv("NIRISNAP_OCR_LANGS", QByteArrayLiteral("eng+deu"));
+  qputenv("NIRISNAP_OCR_BACKEND", QByteArrayLiteral("tesseract"));
   for (const bool inheritedLimit : {false, true}) {
     if (inheritedLimit)
       qputenv("OMP_THREAD_LIMIT", QByteArrayLiteral("16"));

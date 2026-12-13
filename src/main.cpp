@@ -1,5 +1,6 @@
 #include "capture.hpp"
 #include "cli-path.hpp"
+#include "dms.hpp"
 #include "editor.hpp"
 #include "instance-lock.hpp"
 #include "pin.hpp"
@@ -137,8 +138,13 @@ int main(int argc, char **argv) {
   const QCommandLineOption saveOption(
       QStringLiteral("save"),
       QStringLiteral("Save the capture directly without opening the editor."));
+  const QCommandLineOption ocrOption(
+      QStringLiteral("ocr"),
+      QStringLiteral("Recognize text in the capture and copy it to the "
+                     "clipboard without opening the editor."));
   parser.addOption(copyOption);
   parser.addOption(saveOption);
+  parser.addOption(ocrOption);
   const QCommandLineOption fileOption(
       QStringLiteral("file"),
       QStringLiteral("Open an existing image file in the annotation editor "
@@ -154,7 +160,17 @@ int main(int argc, char **argv) {
       QStringLiteral("pin"),
       QStringLiteral("Show an image as a pinned always-visible layer."),
       QStringLiteral("path"));
+  const QCommandLineOption pinGeometryOption(
+      QStringLiteral("pin-geometry"),
+      QStringLiteral("Initial x,y,w,h screen geometry for --pin."),
+      QStringLiteral("x,y,w,h"));
+  const QCommandLineOption pinScreenOption(
+      QStringLiteral("pin-screen"),
+      QStringLiteral("Target output name for --pin."),
+      QStringLiteral("output"));
   parser.addOption(pinOption);
+  parser.addOption(pinGeometryOption);
+  parser.addOption(pinScreenOption);
   parser.addPositionalArgument(
       QStringLiteral("target"),
       QStringLiteral("Capture mode (smart, region, windows, fullscreen) or the "
@@ -174,7 +190,14 @@ int main(int argc, char **argv) {
   const bool clipboardInput = parser.isSet(clipboardOption);
 
   QuickOutputMode quickOutputMode = QuickOutputMode::None;
-  if (parser.isSet(copyOption) && parser.isSet(saveOption))
+  if (parser.isSet(ocrOption) &&
+      (parser.isSet(copyOption) || parser.isSet(saveOption))) {
+    qCritical() << "The --ocr option cannot be combined with --copy or --save";
+    return 2;
+  }
+  if (parser.isSet(ocrOption))
+    quickOutputMode = QuickOutputMode::Ocr;
+  else if (parser.isSet(copyOption) && parser.isSet(saveOption))
     quickOutputMode = QuickOutputMode::Both;
   else if (parser.isSet(copyOption))
     quickOutputMode = QuickOutputMode::Copy;
@@ -200,7 +223,22 @@ int main(int argc, char **argv) {
     QString pinPath = QUrl(parser.value(pinOption)).toLocalFile();
     if (pinPath.isEmpty())
       pinPath = parser.value(pinOption);
-    return runPinnedCapture(pinPath);
+    QRect pinGeometry;
+    if (parser.isSet(pinGeometryOption)) {
+      const QStringList parts =
+          parser.value(pinGeometryOption).split(',', Qt::KeepEmptyParts);
+      if (parts.size() == 4) {
+        bool okX = false, okY = false, okW = false, okH = false;
+        const int px = parts.at(0).toInt(&okX);
+        const int py = parts.at(1).toInt(&okY);
+        const int pw = parts.at(2).toInt(&okW);
+        const int ph = parts.at(3).toInt(&okH);
+        if (okX && okY && okW && okH && pw > 0 && ph > 0)
+          pinGeometry = QRect(px, py, pw, ph);
+      }
+    }
+    return runPinnedCapture(pinPath, pinGeometry,
+                            parser.value(pinScreenOption));
   }
   if (positional.size() > 1) {
     qCritical() << "Only one capture target may be specified";
@@ -221,7 +259,15 @@ int main(int argc, char **argv) {
       else if (mode == QStringLiteral("smart") ||
                mode == QStringLiteral("region"))
         captureMode = CaptureEditor::CaptureMode::Region;
-      else {
+      else if (mode == QStringLiteral("ocr")) {
+        if (quickOutputMode != QuickOutputMode::None &&
+            quickOutputMode != QuickOutputMode::Ocr) {
+          qCritical() << "Target 'ocr' cannot be combined with --copy or --save";
+          return 2;
+        }
+        captureMode = CaptureEditor::CaptureMode::Region;
+        quickOutputMode = QuickOutputMode::Ocr;
+      } else {
         qCritical().noquote()
             << QStringLiteral("Unknown capture target: %1").arg(mode);
         return 2;
@@ -277,6 +323,7 @@ int main(int argc, char **argv) {
 
   std::atomic_bool terminationRequested{false};
   PosixSignalNotifier signalNotifier(terminationRequested, &application);
+  DmsScreenshotSession dmsSession(!editingImage);
 
   CaptureData capture;
   QString error;

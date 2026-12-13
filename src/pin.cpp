@@ -1,7 +1,8 @@
 #include "pin.hpp"
+#include "dms.hpp"
+#include "icons.hpp"
 #include "pin-file.hpp"
 #include "pin-layout.hpp"
-#include "icons.hpp"
 
 #include <LayerShellQt/Window>
 #include <QApplication>
@@ -12,16 +13,15 @@
 #include <QGuiApplication>
 #include <QImage>
 #include <QKeyEvent>
+#include <QMargins>
 #include <QMimeData>
 #include <QMouseEvent>
-#include <QPainterPath>
 #include <QPainter>
+#include <QPainterPath>
 #include <QPixmap>
 #include <QProcess>
 #include <QScreen>
 #include <QTimer>
-
-#include <QMargins>
 #include <QUrl>
 #include <QWheelEvent>
 #include <QWidget>
@@ -32,21 +32,16 @@
 
 namespace {
 
-constexpr qreal kCloseButtonSize = 22;
-constexpr qreal kCloseButtonInset = 8;
-constexpr qreal kControlGap = 6;
-constexpr qreal kDragButtonWidth = kCloseButtonSize * 2 + kControlGap;
+constexpr qreal kCloseButtonSize = 24;
+constexpr qreal kCloseButtonInset = 10;
+constexpr qreal kControlGap = 5;
+constexpr qreal kDragButtonWidth = 32;
 constexpr qreal kCornerMargin = 14;
 constexpr int kPinGap = 10;
 constexpr int kToastMs = 1200;
-constexpr qreal kVisualInset = 8;
-constexpr qreal kVisualRadius = 12;
-constexpr qreal kControlsHeight = 36;
-constexpr int kPinWidth = 250;
-constexpr int kPinHeight = 200;
+constexpr int kVisualInset = 6;
+constexpr qreal kVisualRadius = 6;
 
-// wl-copy backgrounds itself and keeps serving the selection after this process
-// exits, which QClipboard cannot do on Wayland.
 bool copyPngToClipboard(const QImage &image, QString &error) {
   QByteArray png;
   QBuffer buffer(&png);
@@ -74,34 +69,29 @@ bool copyPngToClipboard(const QImage &image, QString &error) {
   return true;
 }
 
-bool copyPinTextToClipboard(const QString &text, QString &error) {
-  QProcess copy;
-  copy.start(
-      QStringLiteral("wl-copy"),
-      {QStringLiteral("--type"), QStringLiteral("text/plain;charset=utf-8")});
-  if (!copy.waitForStarted(2000)) {
-    error = copy.errorString();
-    return false;
-  }
-  copy.write(text.toUtf8());
-  copy.closeWriteChannel();
-  if (!copy.waitForFinished(5000) || copy.exitCode() != 0) {
-    error = QString::fromUtf8(copy.readAllStandardError()).trimmed();
-    if (error.isEmpty())
-      error = QStringLiteral("wl-copy failed");
-    return false;
-  }
-  return true;
-}
-
 class PinWindow final : public QWidget {
 public:
-  explicit PinWindow(QImage image, QString path)
+  explicit PinWindow(QImage image, QString path, QSize targetContentSize)
       : image_(std::move(image)), path_(std::move(path)), snapshotFile_(path_) {
     setWindowTitle(QStringLiteral("nirisnap-pin"));
     setWindowFlags(Qt::Window | Qt::FramelessWindowHint);
     setAttribute(Qt::WA_TranslucentBackground);
-    resize(initialSize());
+    setMouseTracking(true);
+
+    QSize content = targetContentSize;
+    if (content.isEmpty()) {
+      const QSize maxArea = availableSize() * 0.65;
+      content = image_.size();
+      if (content.width() > maxArea.width() ||
+          content.height() > maxArea.height()) {
+        content = content.scaled(maxArea, Qt::KeepAspectRatio);
+      }
+    }
+    content.setWidth(std::max(64, content.width()));
+    content.setHeight(std::max(48, content.height()));
+    baseContentSize_ = content;
+    resize(content.width() + 2 * kVisualInset,
+           content.height() + 2 * kVisualInset);
   }
 
   [[nodiscard]] bool hasPinLock() const {
@@ -113,94 +103,121 @@ public:
   [[nodiscard]] QSize availableSize() const {
     const QScreen *target =
         screen() ? screen() : QGuiApplication::primaryScreen();
-    return target ? target->availableGeometry().size() : QSize(1920, 1080);
+    return target ? target->geometry().size() : QSize(1920, 1080);
   }
+
+  void applyPosition(QPoint position) {
+    position_ = position;
+    if (QWindow *handle = windowHandle()) {
+      if (LayerShellQt::Window *layer = LayerShellQt::Window::get(handle)) {
+        const QSize available = availableSize();
+        layer->setDesiredSize(size());
+        layer->setMargins(
+            QMargins(0, 0, available.width() - position.x() - width(),
+                     available.height() - position.y() - height()));
+      }
+    }
+  }
+
+  [[nodiscard]] QPoint currentPosition() const { return position_; }
 
 protected:
   void paintEvent(QPaintEvent *) override {
     QPainter painter(this);
     painter.setRenderHint(QPainter::Antialiasing, true);
     painter.setRenderHint(QPainter::SmoothPixmapTransform, true);
+    painter.setOpacity(pinOpacity_);
 
     const QRectF frame =
         QRectF(rect()).adjusted(kVisualInset, kVisualInset, -kVisualInset,
                                 -kVisualInset);
-    for (int layer = 8; layer > 0; --layer) {
-      const qreal spread = layer * 1.5;
+    for (int layer = 5; layer > 0; --layer) {
+      const qreal spread = layer * 1.2;
       painter.setPen(Qt::NoPen);
-      painter.setBrush(QColor(0, 0, 0, 10 + (8 - layer) * 3));
+      painter.setBrush(QColor(0, 0, 0, 12 + (5 - layer) * 5));
       painter.drawRoundedRect(
           frame.adjusted(-spread, -spread, spread, spread),
           kVisualRadius + spread, kVisualRadius + spread);
     }
-    painter.setBrush(QColor(18, 18, 22, 245));
-    painter.drawRoundedRect(frame, kVisualRadius, kVisualRadius);
 
-    const QRectF imageArea =
-        frame.adjusted(0, kControlsHeight, 0, -kVisualInset);
-    const QSize fitted =
-        image_.size().scaled(imageArea.size().toSize(), Qt::KeepAspectRatio);
-    const QRectF imageRect(
-        imageArea.center().x() - fitted.width() / 2.0,
-        imageArea.center().y() - fitted.height() / 2.0, fitted.width(),
-        fitted.height());
     QPainterPath clip;
-    clip.addRoundedRect(imageRect, kVisualRadius, kVisualRadius);
+    clip.addRoundedRect(frame, kVisualRadius, kVisualRadius);
     painter.save();
     painter.setClipPath(clip);
-    painter.drawImage(imageRect, image_);
+    painter.drawImage(frame, image_);
     painter.restore();
+
+    const DmsTheme &theme = dmsTheme();
+    QColor border = hovered_ ? theme.primary : QColor(255, 255, 255, 110);
+    painter.setPen(QPen(border, hovered_ ? 2.0 : 1.2));
+    painter.setBrush(Qt::NoBrush);
+    painter.drawRoundedRect(frame, kVisualRadius, kVisualRadius);
+
+    painter.setOpacity(1.0);
     if (!toast_.isEmpty())
       paintToast(painter);
-    if (!hovered_)
+    if (!hovered_ || width() < 110 || height() < 48)
       return;
 
     drawControlButton(painter, dragButtonRect(), QStringLiteral("drag-handle"));
     drawControlButton(painter, editButtonRect(), QStringLiteral("edit"));
-    drawControlButton(painter, pathButtonRect(), QStringLiteral("path"));
     drawControlButton(painter, copyButtonRect(), QStringLiteral("copy"));
     drawControlButton(painter, closeButtonRect(), QStringLiteral("close"));
     if (!hoverTip_.isEmpty())
       paintHoverTip(painter);
   }
 
-  // Layer surfaces cannot reliably map an independent QToolTip toplevel, so
-  // the hint is drawn inside the window like the toast pill.
   void paintHoverTip(QPainter &painter) const {
+    painter.setFont(dmsUiFont(11, false));
     const QFontMetrics metrics(painter.font());
-    const qreal width = metrics.horizontalAdvance(hoverTip_) + 22;
-    const QRectF pill(std::max(0.0, this->width() - width - kCloseButtonInset),
-                      kCloseButtonInset + kCloseButtonSize + 5, width, 22);
-    painter.setPen(Qt::NoPen);
-    painter.setBrush(QColor(12, 12, 16, 210));
-    painter.drawRoundedRect(pill, 11, 11);
-    painter.setPen(QColor(240, 240, 245));
+    const qreal tipWidth = metrics.horizontalAdvance(hoverTip_) + 18;
+    const QRectF pill(
+        std::max<qreal>(kVisualInset + 4,
+                        this->width() - tipWidth - kCloseButtonInset),
+        kCloseButtonInset + kCloseButtonSize + 5, tipWidth, 22);
+    painter.setPen(QPen(dmsTheme().outline, 1));
+    painter.setBrush(dmsTheme().surfaceContainer);
+    painter.drawRoundedRect(pill, 7, 7);
+    painter.setPen(dmsTheme().onSurface);
     painter.drawText(pill, Qt::AlignCenter, hoverTip_);
   }
 
-  void drawControlButton(QPainter &painter, const QRectF &rect,
+  void drawControlButton(QPainter &painter, const QRectF &buttonRect,
                          const QString &action) const {
-    painter.setPen(Qt::NoPen);
-    painter.setBrush(QColor(12, 12, 16, 190));
-    painter.drawRoundedRect(rect, 6, 6);
-    drawToolbarIcon(painter, rect, action, {}, QColor(245, 245, 247));
+    const DmsTheme &theme = dmsTheme();
+    const bool closeBtn = action == QStringLiteral("close");
+    painter.setPen(QPen(theme.outline, 1));
+    painter.setBrush(closeBtn && hoveredControl_ == 0 ? theme.error
+                                                      : theme.surfaceContainer);
+    painter.drawRoundedRect(buttonRect, 6, 6);
+    drawToolbarIcon(painter, buttonRect, action, {}, theme.onSurface);
   }
 
   void paintToast(QPainter &painter) const {
+    painter.setFont(dmsUiFont(12, true));
     const QFontMetrics metrics(painter.font());
-    const QRectF pill((width() - metrics.horizontalAdvance(toast_) - 28) / 2.0,
-                      height() - 42, metrics.horizontalAdvance(toast_) + 28,
-                      26);
-    painter.setRenderHint(QPainter::Antialiasing, true);
-    painter.setPen(Qt::NoPen);
-    painter.setBrush(QColor(12, 12, 16, 205));
-    painter.drawRoundedRect(pill, 13, 13);
-    painter.setPen(QColor(240, 240, 245));
+    const qreal pillW = metrics.horizontalAdvance(toast_) + 24;
+    const QRectF pill((width() - pillW) / 2.0,
+                      std::max(8.0, height() - 36.0), pillW, 24);
+    painter.setPen(QPen(dmsTheme().outline, 1));
+    painter.setBrush(dmsTheme().surfaceContainer);
+    painter.drawRoundedRect(pill, 8, 8);
+    painter.setPen(dmsTheme().onSurface);
     painter.drawText(pill, Qt::AlignCenter, toast_);
   }
 
+  void mouseDoubleClickEvent(QMouseEvent *event) override {
+    if (event->button() == Qt::LeftButton &&
+        controlRectAt(event->position()) < 0) {
+      close();
+      return;
+    }
+    QWidget::mouseDoubleClickEvent(event);
+  }
+
   void mousePressEvent(QMouseEvent *event) override {
-    if (event->button() == Qt::MiddleButton) {
+    if (event->button() == Qt::MiddleButton ||
+        event->button() == Qt::RightButton) {
       close();
       return;
     }
@@ -217,14 +234,7 @@ protected:
       if (copyButtonRect().contains(position)) {
         QString error;
         showToast(copyPngToClipboard(image_, error)
-                      ? QStringLiteral("Copied to clipboard")
-                      : error);
-        return;
-      }
-      if (pathButtonRect().contains(position)) {
-        QString error;
-        showToast(copyPinTextToClipboard(path_, error)
-                      ? QStringLiteral("Copied path")
+                      ? QStringLiteral("已复制")
                       : error);
         return;
       }
@@ -241,7 +251,7 @@ protected:
   void reopenInEditor() {
     if (!QProcess::startDetached(QCoreApplication::applicationFilePath(),
                                  {path_}))
-      showToast(QStringLiteral("Could not start nirisnap"));
+      showToast(QStringLiteral("无法打开编辑器"));
     else {
       snapshotFile_.preserveForEditor();
       close();
@@ -253,21 +263,18 @@ protected:
     if (dragging_) {
       const QScreen *target =
           screen() ? screen() : QGuiApplication::primaryScreen();
-      const QPoint origin =
-          target ? target->availableGeometry().topLeft() : QPoint();
-      const QRect bounds(QPoint(),
-                         target ? target->availableGeometry().size()
-                                : availableSize());
+      const QPoint origin = target ? target->geometry().topLeft() : QPoint();
+      const QRect bounds(QPoint(), availableSize());
       const QPoint requested = pinPositionFromGlobalPointer(
           event->globalPosition().toPoint(), origin, dragOffset_);
-      applyPosition(clampPinGeometry(QRect(requested, size()), bounds).topLeft());
+      applyPosition(
+          clampPinGeometry(QRect(requested, size()), bounds).topLeft());
       event->accept();
       return;
     }
-    setCursor(controlRectAt(position) >= 0 ? Qt::PointingHandCursor
-                                           : Qt::ArrowCursor);
-
-    const int control = controlRectAt(position);
+    const int control =
+        (width() >= 110 && height() >= 48) ? controlRectAt(position) : -1;
+    setCursor(control >= 0 ? Qt::PointingHandCursor : Qt::OpenHandCursor);
     if (control != hoveredControl_) {
       hoveredControl_ = control;
       hoverTip_ = control >= 0 ? controlTip(control) : QString();
@@ -276,13 +283,13 @@ protected:
   }
 
   void mouseReleaseEvent(QMouseEvent *event) override {
-    if (event->button() == Qt::LeftButton)
+    if (event->button() == Qt::LeftButton) {
       dragging_ = false;
+      setCursor(Qt::OpenHandCursor);
+    }
     QWidget::mouseReleaseEvent(event);
   }
 
-  // A layer surface can still initiate a Wayland uri-list drag just like a
-  // file manager; the six-dot control is the drag handle.
   void beginFileDrag() {
     QMimeData *mime = new QMimeData;
     const QList<QUrl> urls{QUrl::fromLocalFile(path_)};
@@ -302,8 +309,27 @@ protected:
   }
 
   void wheelEvent(QWheelEvent *event) override {
-    // Pinned captures deliberately keep a stable 250x200 frame so the
-    // controls remain usable and the image area never reflows.
+    const int step = event->angleDelta().y() > 0 ? 1 : -1;
+    if (event->modifiers() & (Qt::ShiftModifier | Qt::ControlModifier)) {
+      pinOpacity_ = std::clamp(pinOpacity_ + step * 0.08, 0.2, 1.0);
+      showToast(QStringLiteral("透明度 %1%").arg(qRound(pinOpacity_ * 100)));
+      event->accept();
+      return;
+    }
+    scaleFactor_ = std::clamp(scaleFactor_ * (step > 0 ? 1.1 : 1.0 / 1.1),
+                              0.25, 3.0);
+    const QSize newContent(
+        std::max(64, qRound(baseContentSize_.width() * scaleFactor_)),
+        std::max(48, qRound(baseContentSize_.height() * scaleFactor_)));
+    const QSize newSize(newContent.width() + 2 * kVisualInset,
+                        newContent.height() + 2 * kVisualInset);
+    const QPoint center = position_ + QPoint(width() / 2, height() / 2);
+    resize(newSize);
+    const QRect bounds(QPoint(), availableSize());
+    const QPoint topLeft(center.x() - newSize.width() / 2,
+                         center.y() - newSize.height() / 2);
+    applyPosition(clampPinGeometry(QRect(topLeft, newSize), bounds).topLeft());
+    showToast(QStringLiteral("%1%").arg(qRound(scaleFactor_ * 100)));
     event->accept();
   }
 
@@ -315,7 +341,7 @@ protected:
     if (event->matches(QKeySequence::Copy)) {
       QString error;
       showToast(copyPngToClipboard(image_, error)
-                    ? QStringLiteral("Copied to clipboard")
+                    ? QStringLiteral("已复制")
                     : error);
       return;
     }
@@ -340,22 +366,16 @@ private:
   [[nodiscard]] QString controlTip(int index) const {
     switch (index) {
     case 0:
-      return QStringLiteral("Close · Esc or middle-click");
+      return QStringLiteral("关闭 · 双击 / 右键 / Esc");
     case 1:
-      return QStringLiteral("Copy image to clipboard");
+      return QStringLiteral("复制图像 · Ctrl+C");
     case 2:
-      return QStringLiteral("Copy file path");
+      return QStringLiteral("重新编辑");
     case 3:
-      return QStringLiteral("Edit in nirisnap");
-    case 4:
-      return QStringLiteral("Drag this image out");
+      return QStringLiteral("拖拽文件到其它应用");
     default:
       return {};
     }
-  }
-
-  [[nodiscard]] QSize initialSize() const {
-    return {kPinWidth, kPinHeight};
   }
 
   void showToast(QString message) {
@@ -367,32 +387,14 @@ private:
     });
   }
 
-  void applyPosition(QPoint position) {
-    position_ = position;
-    if (QWindow *handle = windowHandle()) {
-      if (LayerShellQt::Window *layer = LayerShellQt::Window::get(handle)) {
-        const QSize available = availableSize();
-        layer->setMargins(
-            QMargins(0, 0, available.width() - position.x() - width(),
-                     available.height() - position.y() - height()));
-      }
-    }
-  }
-  // The wide drag handle stands alone in the top-left; edit, path, copy, and
-  // close remain grouped in the top-right.
   [[nodiscard]] QRectF closeButtonRect() const { return controlRect(0); }
-
   [[nodiscard]] QRectF copyButtonRect() const { return controlRect(1); }
-
-  [[nodiscard]] QRectF pathButtonRect() const { return controlRect(2); }
-
-  [[nodiscard]] QRectF editButtonRect() const { return controlRect(3); }
-
-  [[nodiscard]] QRectF dragButtonRect() const { return controlRect(4); }
+  [[nodiscard]] QRectF editButtonRect() const { return controlRect(2); }
+  [[nodiscard]] QRectF dragButtonRect() const { return controlRect(3); }
 
   [[nodiscard]] QRectF controlRect(int index) const {
     const qreal right = width() - kCloseButtonSize - kCloseButtonInset;
-    if (index < 4) {
+    if (index < 3) {
       return QRectF(right - index * (kCloseButtonSize + kControlGap),
                     kCloseButtonInset, kCloseButtonSize, kCloseButtonSize);
     }
@@ -401,7 +403,7 @@ private:
   }
 
   [[nodiscard]] int controlRectAt(const QPointF &position) const {
-    for (int index = 0; index < 5; ++index) {
+    for (int index = 0; index < 4; ++index) {
       if (controlRect(index).contains(position))
         return index;
     }
@@ -412,6 +414,9 @@ private:
   QString path_;
   PinSnapshotFile snapshotFile_;
   PinSlotLock slotLock_;
+  QSize baseContentSize_;
+  qreal scaleFactor_ = 1.0;
+  qreal pinOpacity_ = 1.0;
   QPoint position_;
   QPoint dragOffset_;
   bool dragging_ = false;
@@ -423,14 +428,27 @@ private:
 
 } // namespace
 
-int runPinnedCapture(const QString &path) {
+int runPinnedCapture(const QString &path, const QRect &initialGeometry,
+                     const QString &screenName) {
   QImage image(path);
   if (image.isNull()) {
     qWarning("nirisnap: could not load pinned image %s", qUtf8Printable(path));
     return 1;
   }
 
-  PinWindow window(std::move(image), path);
+  QScreen *targetScreen = QGuiApplication::primaryScreen();
+  if (!screenName.isEmpty()) {
+    for (QScreen *candidate : QGuiApplication::screens()) {
+      if (candidate->name() == screenName) {
+        targetScreen = candidate;
+        break;
+      }
+    }
+  }
+
+  PinWindow window(std::move(image), path, initialGeometry.size());
+  if (targetScreen)
+    window.setScreen(targetScreen);
   if (!window.hasPinLock()) {
     qWarning("nirisnap: could not lock pinned image %s", qUtf8Printable(path));
     return 1;
@@ -445,24 +463,32 @@ int runPinnedCapture(const QString &path) {
   }
 
   layer->setScope(QStringLiteral("nirisnap-pin"));
+  if (targetScreen)
+    layer->setScreen(targetScreen);
   LayerShellQt::Window::Anchors anchors;
   anchors.setFlag(LayerShellQt::Window::AnchorBottom);
   anchors.setFlag(LayerShellQt::Window::AnchorRight);
   layer->setAnchors(anchors);
-  const QPoint slot = pinSlotPosition(window.availableSize(), window.size(),
-                                      window.size(), window.slotIndex(),
-                                      kPinGap, kCornerMargin);
-  layer->setMargins(QMargins(0, 0,
-                             window.availableSize().width() - slot.x() -
-                                 window.width(),
-                             window.availableSize().height() - slot.y() -
-                                 window.height()));
+
+  QPoint initialPos;
+  if (!initialGeometry.isEmpty()) {
+    const QRect bounds(QPoint(), window.availableSize());
+    const QPoint requested(initialGeometry.x() - kVisualInset,
+                           initialGeometry.y() - kVisualInset);
+    initialPos =
+        clampPinGeometry(QRect(requested, window.size()), bounds).topLeft();
+  } else {
+    initialPos = pinSlotPosition(window.availableSize(), window.size(),
+                                 window.size(), window.slotIndex(), kPinGap,
+                                 kCornerMargin);
+  }
   layer->setExclusiveZone(0);
   layer->setDesiredSize(window.size());
   layer->setKeyboardInteractivity(
       LayerShellQt::Window::KeyboardInteractivityOnDemand);
   layer->setActivateOnShow(false);
   layer->setLayer(LayerShellQt::Window::LayerOverlay);
+  window.applyPosition(initialPos);
   window.show();
   return QApplication::exec();
 }

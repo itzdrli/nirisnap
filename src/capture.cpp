@@ -1,5 +1,6 @@
 /** @fileoverview Captures, renders, saves, and shares screenshots. */
 #include "capture.hpp"
+#include "dms.hpp"
 
 #include <QBuffer>
 #include <QCoreApplication>
@@ -38,11 +39,7 @@ bool loadCaptureFonts() {
 
 QFont annotationTextFont(qreal size) {
   static_cast<void>(loadCaptureFonts());
-  QFont font(QStringLiteral("Neucha"));
-  font.setWeight(QFont::Normal);
-  font.setItalic(false);
-  font.setPixelSize(qRound(std::max<qreal>(18.0, size * 5.0)));
-  return font;
+  return dmsUiFont(qRound(std::max<qreal>(16.0, size * 4.8)), true);
 }
 
 bool ensurePrivateDirectory(const QString &path) {
@@ -463,8 +460,24 @@ quint32 nextRedactionRandom(quint32 &state) {
 QRect redactionPixelRect(const Annotation &annotation, const QSize &imageSize,
                          qreal scaleX, qreal scaleY,
                          const QPointF &originOffset) {
-  const QRectF logical(annotation.start, annotation.end);
-  const QRectF normalized = logical.normalized();
+  QRectF normalized;
+  if (!annotation.points.isEmpty()) {
+    qreal minX = annotation.points.first().x();
+    qreal maxX = minX;
+    qreal minY = annotation.points.first().y();
+    qreal maxY = minY;
+    for (const QPointF &pt : annotation.points) {
+      minX = std::min(minX, pt.x());
+      maxX = std::max(maxX, pt.x());
+      minY = std::min(minY, pt.y());
+      maxY = std::max(maxY, pt.y());
+    }
+    const qreal pad = std::max<qreal>(10.0, annotation.size * 2.6);
+    normalized =
+        QRectF(QPointF(minX - pad, minY - pad), QPointF(maxX + pad, maxY + pad));
+  } else {
+    normalized = QRectF(annotation.start, annotation.end).normalized();
+  }
   const int left = static_cast<int>(
       std::floor(normalized.left() * scaleX + originOffset.x()));
   const int top = static_cast<int>(
@@ -537,6 +550,67 @@ QVector<QColor> aggregateRedactionPalette(const QImage &image,
   return palette;
 }
 
+QImage softBlurPatch(const QImage &source, int passes, int radius) {
+  QImage current = source.convertToFormat(QImage::Format_ARGB32);
+  const int w = current.width();
+  const int h = current.height();
+  if (w <= 1 || h <= 1 || radius <= 0)
+    return current;
+
+  QImage temp(w, h, QImage::Format_ARGB32);
+  const int window = radius * 2 + 1;
+  for (int pass = 0; pass < passes; ++pass) {
+    // Horizontal pass with edge clamping
+    for (int y = 0; y < h; ++y) {
+      const QRgb *in = reinterpret_cast<const QRgb *>(current.constScanLine(y));
+      QRgb *out = reinterpret_cast<QRgb *>(temp.scanLine(y));
+      int rSum = 0, gSum = 0, bSum = 0, aSum = 0;
+      for (int dx = -radius; dx <= radius; ++dx) {
+        const QRgb px = in[std::clamp(dx, 0, w - 1)];
+        rSum += qRed(px);
+        gSum += qGreen(px);
+        bSum += qBlue(px);
+        aSum += qAlpha(px);
+      }
+      for (int x = 0; x < w; ++x) {
+        out[x] = qRgba(rSum / window, gSum / window, bSum / window,
+                       aSum / window);
+        const QRgb leavePx = in[std::clamp(x - radius, 0, w - 1)];
+        const QRgb enterPx = in[std::clamp(x + radius + 1, 0, w - 1)];
+        rSum += qRed(enterPx) - qRed(leavePx);
+        gSum += qGreen(enterPx) - qGreen(leavePx);
+        bSum += qBlue(enterPx) - qBlue(leavePx);
+        aSum += qAlpha(enterPx) - qAlpha(leavePx);
+      }
+    }
+    // Vertical pass with edge clamping
+    for (int x = 0; x < w; ++x) {
+      int rSum = 0, gSum = 0, bSum = 0, aSum = 0;
+      for (int dy = -radius; dy <= radius; ++dy) {
+        const QRgb px = reinterpret_cast<const QRgb *>(
+            temp.constScanLine(std::clamp(dy, 0, h - 1)))[x];
+        rSum += qRed(px);
+        gSum += qGreen(px);
+        bSum += qBlue(px);
+        aSum += qAlpha(px);
+      }
+      for (int y = 0; y < h; ++y) {
+        reinterpret_cast<QRgb *>(current.scanLine(y))[x] = qRgba(
+            rSum / window, gSum / window, bSum / window, aSum / window);
+        const QRgb leavePx = reinterpret_cast<const QRgb *>(
+            temp.constScanLine(std::clamp(y - radius, 0, h - 1)))[x];
+        const QRgb enterPx = reinterpret_cast<const QRgb *>(
+            temp.constScanLine(std::clamp(y + radius + 1, 0, h - 1)))[x];
+        rSum += qRed(enterPx) - qRed(leavePx);
+        gSum += qGreen(enterPx) - qGreen(leavePx);
+        bSum += qBlue(enterPx) - qBlue(leavePx);
+        aSum += qAlpha(enterPx) - qAlpha(leavePx);
+      }
+    }
+  }
+  return current;
+}
+
 void applyRedactions(QImage &image, const QVector<Annotation> &annotations,
                      qreal scaleX, qreal scaleY,
                      const QPointF &originOffset = {}) {
@@ -547,16 +621,146 @@ void applyRedactions(QImage &image, const QVector<Annotation> &annotations,
                                             scaleY, originOffset);
     if (region.isEmpty())
       continue;
+
+    if (annotation.redactionStyle == RedactionStyle::Blur) {
+      const qreal avgScale = std::max<qreal>(0.5, (scaleX + scaleY) * 0.5);
+      const int pad = std::max(8, qRound(14.0 * avgScale));
+      const QRect padded =
+          region.adjusted(-pad, -pad, pad, pad).intersected(image.rect());
+      const qreal downsample = std::max<qreal>(2.0, 2.5 * avgScale);
+      const QSize smallSize(
+          std::max(1, qRound(padded.width() / downsample)),
+          std::max(1, qRound(padded.height() / downsample)));
+      QImage small = image.copy(padded).scaled(
+          smallSize, Qt::IgnoreAspectRatio, Qt::SmoothTransformation);
+      small = softBlurPatch(small, 3, 2);
+      QImage upscaled = small.scaled(padded.size(), Qt::IgnoreAspectRatio,
+                                     Qt::SmoothTransformation);
+      QImage blurredRegion =
+          upscaled.copy(region.translated(-padded.topLeft()))
+              .convertToFormat(QImage::Format_ARGB32_Premultiplied);
+
+      if (!annotation.points.isEmpty()) {
+        QImage mask(region.size(), QImage::Format_ARGB32_Premultiplied);
+        mask.fill(Qt::transparent);
+        QPainter mp(&mask);
+        mp.setRenderHint(QPainter::Antialiasing, true);
+        const qreal brushWidth =
+            std::max<qreal>(20.0, annotation.size * 5.2) *
+            std::max(scaleX, scaleY);
+        mp.setPen(QPen(Qt::white, brushWidth, Qt::SolidLine, Qt::RoundCap,
+                       Qt::RoundJoin));
+        if (annotation.points.size() == 1) {
+          const QPointF p(annotation.points.first().x() * scaleX +
+                              originOffset.x() - region.left(),
+                          annotation.points.first().y() * scaleY +
+                              originOffset.y() - region.top());
+          mp.drawPoint(p);
+        } else {
+          QPainterPath path;
+          path.moveTo(annotation.points.first().x() * scaleX +
+                          originOffset.x() - region.left(),
+                      annotation.points.first().y() * scaleY +
+                          originOffset.y() - region.top());
+          for (int idx = 1; idx < annotation.points.size(); ++idx) {
+            path.lineTo(annotation.points.at(idx).x() * scaleX +
+                            originOffset.x() - region.left(),
+                        annotation.points.at(idx).y() * scaleY +
+                            originOffset.y() - region.top());
+          }
+          mp.drawPath(path);
+        }
+        mp.end();
+
+        QPainter masked(&blurredRegion);
+        masked.setCompositionMode(QPainter::CompositionMode_DestinationIn);
+        masked.drawImage(0, 0, mask);
+        masked.end();
+
+        QPainter painter(&image);
+        painter.setCompositionMode(QPainter::CompositionMode_SourceOver);
+        painter.drawImage(region.topLeft(), blurredRegion);
+      } else {
+        QPainter painter(&image);
+        painter.setCompositionMode(QPainter::CompositionMode_Source);
+        painter.drawImage(region.topLeft(), blurredRegion);
+      }
+      continue;
+    }
+
     QVector<QColor> palette;
     if (annotation.redactionStyle == RedactionStyle::Pixelate)
       palette = aggregateRedactionPalette(image, region);
+
+    QImage strokeMask;
+    if (!annotation.points.isEmpty()) {
+      strokeMask = QImage(region.size(), QImage::Format_Alpha8);
+      strokeMask.fill(0);
+      QPainter maskPainter(&strokeMask);
+      maskPainter.setRenderHint(QPainter::Antialiasing, false);
+      const qreal brushWidth =
+          std::max<qreal>(20.0, annotation.size * 5.2) * std::max(scaleX, scaleY);
+      maskPainter.setPen(QPen(Qt::white, brushWidth, Qt::SolidLine, Qt::RoundCap,
+                              Qt::RoundJoin));
+      if (annotation.points.size() == 1) {
+        const QPointF p(annotation.points.first().x() * scaleX +
+                            originOffset.x() - region.left(),
+                        annotation.points.first().y() * scaleY +
+                            originOffset.y() - region.top());
+        maskPainter.drawPoint(p);
+      } else {
+        QPainterPath path;
+        path.moveTo(annotation.points.first().x() * scaleX + originOffset.x() -
+                        region.left(),
+                    annotation.points.first().y() * scaleY + originOffset.y() -
+                        region.top());
+        for (int idx = 1; idx < annotation.points.size(); ++idx) {
+          path.lineTo(annotation.points.at(idx).x() * scaleX + originOffset.x() -
+                          region.left(),
+                      annotation.points.at(idx).y() * scaleY + originOffset.y() -
+                          region.top());
+        }
+        maskPainter.drawPath(path);
+      }
+    }
+
+    auto maskTouchesBlock = [&strokeMask, &region](const QRect &cell) -> bool {
+      if (strokeMask.isNull())
+        return true;
+      const QRect local = cell.translated(-region.topLeft())
+                              .intersected(strokeMask.rect());
+      if (local.isEmpty())
+        return false;
+      for (int my = local.top(); my <= local.bottom();
+           my += std::max(1, local.height() / 2)) {
+        const uchar *line = strokeMask.constScanLine(my);
+        for (int mx = local.left(); mx <= local.right();
+             mx += std::max(1, local.width() / 2)) {
+          if (line[mx] > 0)
+            return true;
+        }
+      }
+      return strokeMask.constScanLine(local.center().y())[local.center().x()] > 0;
+    };
 
     // Finish all source reads before activating a painter on the same image.
     QPainter painter(&image);
     painter.setCompositionMode(QPainter::CompositionMode_Source);
     painter.setRenderHint(QPainter::Antialiasing, false);
     if (annotation.redactionStyle == RedactionStyle::Solid) {
-      painter.fillRect(region, QColor(QStringLiteral("#121216")));
+      if (strokeMask.isNull()) {
+        painter.fillRect(region, QColor(QStringLiteral("#121216")));
+      } else {
+        const int step = std::max(1, qRound(4.0 * std::min(scaleX, scaleY)));
+        for (int y = region.top(); y <= region.bottom(); y += step) {
+          for (int x = region.left(); x <= region.right(); x += step) {
+            const QRect cell(x, y, std::min(step, region.right() - x + 1),
+                             std::min(step, region.bottom() - y + 1));
+            if (maskTouchesBlock(cell))
+              painter.fillRect(cell, QColor(QStringLiteral("#121216")));
+          }
+        }
+      }
       continue;
     }
 
@@ -574,10 +778,10 @@ void applyRedactions(QImage &image, const QVector<Annotation> &annotations,
         const QColor color = palette.at(
             static_cast<qsizetype>(nextRedactionRandom(randomState) %
                                    static_cast<quint32>(palette.size())));
-        painter.fillRect(QRect(x, y,
-                               std::min(blockWidth, region.right() - x + 1),
-                               std::min(blockHeight, region.bottom() - y + 1)),
-                         color);
+        const QRect cell(x, y, std::min(blockWidth, region.right() - x + 1),
+                         std::min(blockHeight, region.bottom() - y + 1));
+        if (maskTouchesBlock(cell))
+          painter.fillRect(cell, color);
       }
     }
   }
@@ -890,9 +1094,11 @@ bool captureMonitorPixels(const MonitorInfo &monitor, CaptureData &capture,
     return false;
   }
 
-  // Window and workspace discovery overlap the larger grim transfer.
+  // Window, workspace, and DMS popout discovery overlap the larger grim transfer.
   QProcess windows;
   QProcess workspaces;
+  QProcess dmsSurfaces;
+  const bool queryDms = includeWindows && dmsIpcEnabled();
   if (includeWindows) {
     for (QProcess *process : {&windows, &workspaces})
       process->setProcessChannelMode(QProcess::SeparateChannels);
@@ -904,6 +1110,14 @@ bool captureMonitorPixels(const MonitorInfo &monitor, CaptureData &capture,
                       QStringLiteral("workspaces")});
     windows.closeWriteChannel();
     workspaces.closeWriteChannel();
+    if (queryDms) {
+      dmsSurfaces.setProcessChannelMode(QProcess::SeparateChannels);
+      dmsSurfaces.start(QStringLiteral("dms"),
+                        {QStringLiteral("ipc"), QStringLiteral("call"),
+                         QStringLiteral("screenshot"),
+                         QStringLiteral("getSurfaces")});
+      dmsSurfaces.closeWriteChannel();
+    }
   }
 
   const QString grimGeometry = QStringLiteral("%1,%2 %3x%4")
@@ -959,6 +1173,16 @@ bool captureMonitorPixels(const MonitorInfo &monitor, CaptureData &capture,
         capture.windows = parseWindows(windows.readAllStandardOutput(),
                                        *capture.monitor.workspaceId,
                                        capture.monitor.geometry.size());
+    }
+    if (queryDms) {
+      if (!dmsSurfaces.waitForFinished(400))
+        dmsSurfaces.kill();
+      else if (dmsSurfaces.exitCode() == 0) {
+        const QVector<WindowTarget> surfaces = parseDmsSurfaces(
+            dmsSurfaces.readAllStandardOutput(), capture.monitor.geometry);
+        for (const WindowTarget &surface : surfaces)
+          capture.windows.push_back(surface);
+      }
     }
   }
   return true;
@@ -1165,6 +1389,15 @@ bool quickOutput(const QImage &image, QuickOutputMode mode, QString &error) {
     error = QStringLiteral("Could not prepare screenshot snapshot");
     return false;
   }
+  if (mode == QuickOutputMode::Ocr) {
+    const QString text = recognizeText(image, error);
+    if (text.isEmpty())
+      return false;
+    if (!copyTextToClipboard(text, error))
+      return false;
+    sendCaptureNotification(QStringLiteral("Copied text from screenshot"));
+    return true;
+  }
   const QString path = temporarySnapshotPath();
   if (path.isEmpty() || !saveTemporarySnapshot(image, path, error))
     return false;
@@ -1294,6 +1527,90 @@ bool copyTextToClipboard(const QString &text, QString &error) {
                                 text.toUtf8(), error);
 }
 
+QString defaultOcrLanguages() {
+  const QString env = qEnvironmentVariable("NIRISNAP_OCR_LANGS").trimmed();
+  if (!env.isEmpty())
+    return env;
+  static const QString detected = [] {
+    const ProcessResult langs = runProcess(
+        QStringLiteral("tesseract"), {QStringLiteral("--list-langs")}, {}, 2000);
+    if (langs.finished && langs.exitCode == 0) {
+      const QStringList lines =
+          QString::fromUtf8(langs.output).split('\n', Qt::SkipEmptyParts);
+      bool hasChiSim = false;
+      bool hasEng = false;
+      for (const QString &line : lines) {
+        const QString token = line.trimmed();
+        if (token == QStringLiteral("chi_sim"))
+          hasChiSim = true;
+        else if (token == QStringLiteral("eng"))
+          hasEng = true;
+      }
+      if (hasChiSim && hasEng)
+        return QStringLiteral("chi_sim+eng");
+      if (hasChiSim)
+        return QStringLiteral("chi_sim");
+    }
+    return QStringLiteral("eng");
+  }();
+  return detected;
+}
+
+namespace {
+bool resolveRapidOcrCommand(QString &pythonBin, QString &scriptPath) {
+  const QString envPython = qEnvironmentVariable("NIRISNAP_OCR_PYTHON").trimmed();
+  const QString envScript = qEnvironmentVariable("NIRISNAP_OCR_SCRIPT").trimmed();
+  if (!envPython.isEmpty() && !envScript.isEmpty()) {
+    if (QFileInfo(envPython).isExecutable() && QFileInfo::exists(envScript)) {
+      pythonBin = envPython;
+      scriptPath = envScript;
+      return true;
+    }
+    return false;
+  }
+
+  QStringList dataDirs;
+  const QString xdgData = qEnvironmentVariable("XDG_DATA_HOME").trimmed();
+  if (!xdgData.isEmpty())
+    dataDirs << QDir(xdgData).filePath(QStringLiteral("nirisnap"));
+  const QString localShare =
+      QDir::home().filePath(QStringLiteral(".local/share/nirisnap"));
+  if (!dataDirs.contains(localShare))
+    dataDirs << localShare;
+  const QString appDir = QCoreApplication::applicationDirPath();
+  if (!appDir.isEmpty()) {
+    const QString prefixShare =
+        QDir::cleanPath(QDir(appDir).filePath(QStringLiteral("../share/nirisnap")));
+    if (!dataDirs.contains(prefixShare))
+      dataDirs << prefixShare;
+  }
+
+  QString foundPython = envPython;
+  QString foundScript = envScript;
+  for (const QString &dir : dataDirs) {
+    if (foundPython.isEmpty()) {
+      const QString candidate =
+          QDir(dir).filePath(QStringLiteral("ocr-venv/bin/python"));
+      if (QFileInfo(candidate).isExecutable())
+        foundPython = candidate;
+    }
+    if (foundScript.isEmpty()) {
+      const QString candidate =
+          QDir(dir).filePath(QStringLiteral("nirisnap-ocr.py"));
+      if (QFileInfo::exists(candidate))
+        foundScript = candidate;
+    }
+  }
+  if (!foundPython.isEmpty() && !foundScript.isEmpty() &&
+      QFileInfo(foundPython).isExecutable() && QFileInfo::exists(foundScript)) {
+    pythonBin = foundPython;
+    scriptPath = foundScript;
+    return true;
+  }
+  return false;
+}
+} // namespace
+
 QString recognizeText(const QImage &image, QString &error) {
   QByteArray payload;
   QBuffer buffer(&payload);
@@ -1302,10 +1619,36 @@ QString recognizeText(const QImage &image, QString &error) {
     return {};
   }
 
-  QString languages =
-      qEnvironmentVariable("NIRISNAP_OCR_LANGS", QStringLiteral("eng")).trimmed();
+  const QString backend =
+      qEnvironmentVariable("NIRISNAP_OCR_BACKEND", QStringLiteral("auto"))
+          .trimmed()
+          .toLower();
+  if (backend != QStringLiteral("tesseract")) {
+    QString pythonBin;
+    QString scriptPath;
+    if (resolveRapidOcrCommand(pythonBin, scriptPath)) {
+      const ProcessResult rapid =
+          runProcess(pythonBin, {scriptPath}, payload, 30000);
+      if (rapid.finished && rapid.exitCode == 0) {
+        const QString text = QString::fromUtf8(rapid.output).trimmed();
+        if (text.isEmpty())
+          error = QStringLiteral("未在选区中识别到文字");
+        return text;
+      }
+      if (backend == QStringLiteral("rapidocr")) {
+        error = QStringLiteral("RapidOCR failed: %1")
+                    .arg(QString::fromUtf8(rapid.error).trimmed());
+        return {};
+      }
+    } else if (backend == QStringLiteral("rapidocr")) {
+      error = QStringLiteral("RapidOCR runtime is not installed");
+      return {};
+    }
+  }
+
+  const QString languages = defaultOcrLanguages();
   static const QRegularExpression validLanguages(
-      QStringLiteral("^[a-z]{3}(\\+[a-z]{3})*$"));
+      QStringLiteral("^[a-z]{3}(_[a-z]+)?(\\+[a-z]{3}(_[a-z]+)?)*$"));
   if (!validLanguages.match(languages).hasMatch()) {
     error = QStringLiteral("Invalid NIRISNAP_OCR_LANGS value");
     return {};
