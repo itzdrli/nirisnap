@@ -1,7 +1,7 @@
 {
   "id": "nirisnap",
   "name": "Nirisnap",
-  "description": "Windows 风格原地框选截图、基础打码标注、贴图与一键 OCR（专为 Niri + DMS 优化）",
+  "description": "In-place region capture with annotation, redaction, pinning and OCR for Niri and DMS",
   "version": "1.22.0",
   "author": "Nirisnap",
   "type": "composite",

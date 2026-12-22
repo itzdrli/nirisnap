@@ -91,8 +91,8 @@ PluginComponent {
 
     // Control Center tile
     ccWidgetIcon: "screenshot_region"
-    ccWidgetPrimaryText: "截图 / OCR"
-    ccWidgetSecondaryText: "框选 · 标注 · 识字"
+    ccWidgetPrimaryText: "Screenshot"
+    ccWidgetSecondaryText: "Capture, annotate, OCR"
     ccWidgetIsActive: false
     ccWidgetIsToggle: false
 
@@ -130,15 +130,15 @@ PluginComponent {
         PopoutComponent {
             id: popout
 
-            headerText: "Nirisnap 截图"
-            detailsText: "原地框选 · 双击或回车直接复制"
+            headerText: "Nirisnap"
+            detailsText: "Double-click or press Enter to copy"
 
             property var actionsModel: [
-                { icon: "screenshot_region", title: "区域框选截图", subtitle: "自动悬停窗口 · 悬浮标注栏", mode: "region" },
-                { icon: "document_scanner", title: "区域 OCR 识字", subtitle: "框选松手即识别文字到剪贴板", mode: "ocr" },
-                { icon: "web_asset", title: "独立窗口截图", subtitle: "使用 Niri 原生窗口渲染", mode: "window" },
-                { icon: "fullscreen", title: "当前屏幕全屏", subtitle: "截取整个焦点显示器", mode: "fullscreen" },
-                { icon: "content_paste", title: "编辑剪贴板图像", subtitle: "对已复制的图片打码标注", mode: "clipboard" }
+                { icon: "screenshot_region", title: "Capture region", subtitle: "Drag an area or click a window", mode: "region" },
+                { icon: "document_scanner", title: "Copy text from region", subtitle: "Select an area to copy its text", mode: "ocr" },
+                { icon: "web_asset", title: "Capture window", subtitle: "Uses Niri's own window capture", mode: "window" },
+                { icon: "fullscreen", title: "Capture full screen", subtitle: "The whole focused monitor", mode: "fullscreen" },
+                { icon: "content_paste", title: "Edit clipboard image", subtitle: "Annotate a copied image", mode: "clipboard" }
             ]
 
             Column {
