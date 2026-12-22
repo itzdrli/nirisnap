@@ -24,12 +24,18 @@ struct DmsTheme {
   QColor onSurfaceVariant{QStringLiteral("#a8b2c8")};
   QColor outline{255, 255, 255, 42};
   QColor error{QStringLiteral("#ff6e6e")};
+  /** Corner radii from DMS's shape scale: panels, controls, tiny handles. */
+  qreal radiusPanel = 8.0;
+  qreal radiusControl = 4.0;
+  qreal radiusHandle = 2.0;
   QString fontFamily;
   QString monoFontFamily;
 };
 
 /** Loads active DMS Material 3 colors and typography from ~/.cache/dms. */
 [[nodiscard]] DmsTheme loadDmsThemeFromCacheDir(const QString &cacheDir);
+/** Applies the corner radius chosen in DMS settings.json, if readable. */
+void loadDmsRadii(const QString &settingsPath, DmsTheme &theme);
 /** Cached DMS theme for the running session (with sleek fallback). */
 [[nodiscard]] const DmsTheme &dmsTheme();
 /** Builds a clean UI font preferring DMS typography with CJK fallback. */

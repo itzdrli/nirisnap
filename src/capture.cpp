@@ -1632,7 +1632,7 @@ QString recognizeText(const QImage &image, QString &error) {
       if (rapid.finished && rapid.exitCode == 0) {
         const QString text = QString::fromUtf8(rapid.output).trimmed();
         if (text.isEmpty())
-          error = QStringLiteral("未在选区中识别到文字");
+          error = QStringLiteral("No text found in the selection");
         return text;
       }
       if (backend == QStringLiteral("rapidocr")) {

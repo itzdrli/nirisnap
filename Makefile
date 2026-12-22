@@ -13,6 +13,7 @@ LINT_SOURCES := \
 	src/main.cpp src/capture.cpp src/editor.cpp src/surface-capture.cpp \
 	src/cli-path.cpp src/icons.cpp src/pin.cpp src/pin-file.cpp \
 	src/pin-layout.cpp src/eyedropper.cpp src/instance-lock.cpp \
+	src/toolbar.cpp src/ui-style.cpp \
 	tests/editor-smoke.cpp tests/transform-smoke.cpp \
 	tests/clipboard-smoke.cpp tests/pin-layout-smoke.cpp \
 	tests/pin-lifecycle-smoke.cpp tests/instance-lock-smoke.cpp

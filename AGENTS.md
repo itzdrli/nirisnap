@@ -19,6 +19,8 @@ Nirisnap is a native Wayland screenshot and annotation overlay for Niri, Noctali
 | `src/capture.cpp/.hpp` | Niri discovery, `grim`, rendering, OCR, clipboard, notifications |
 | `src/surface-capture.cpp` | Niri-native window screenshot action |
 | `src/editor.cpp/.hpp` | Annotation editor and capture selection |
+| `src/toolbar.cpp/.hpp` | Toolbar layout (pure, state in / controls out) and painting |
+| `src/ui-style.cpp/.hpp` | Shared panels, toasts, tooltips, shortcut sheet; use these instead of ad-hoc pills |
 | `src/pin.cpp/.hpp` | Always-visible pinned capture surfaces |
 | `tests/` | Offscreen Qt smoke and stdlib contract checks |
 | `plugin/nirisnap/` | Noctalia v5 Luau widget, panel, and typed settings |

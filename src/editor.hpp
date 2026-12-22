@@ -1,11 +1,14 @@
 #pragma once
 
 #include "capture.hpp"
+#include "toolbar.hpp"
+#include "ui-style.hpp"
 
 #include <QElapsedTimer>
 #include <QFutureWatcher>
 #include <QLineEdit>
 #include <QPixmap>
+#include <QRegion>
 #include <QWidget>
 
 class QKeyEvent;
@@ -37,7 +40,13 @@ public:
   [[nodiscard]] QRectF currentSelection() const { return selection_; }
   [[nodiscard]] QRectF currentEditImageRect() const { return editImageRect(); }
   [[nodiscard]] QRectF currentToolbarRect() const {
-    return floatingToolbarRect();
+    return toolbarLayout().main;
+  }
+  [[nodiscard]] ToolbarLayout currentToolbarLayout() const {
+    return toolbarLayout();
+  }
+  [[nodiscard]] const QVector<Annotation> &currentAnnotations() const {
+    return annotations_;
   }
   void setSuppressSnapshots(bool suppress) { suppressSnapshots_ = suppress; }
 
@@ -88,13 +97,13 @@ private:
     CropLeft
   };
 
-  struct ToolbarButton {
-    QRectF rect;
-    QString action;
-    QString label;
-    QString tooltip;
-    QColor color;
-    bool isSubBar = false;
+  /** What the pointer alone can change on screen, for partial repaints. */
+  struct PointerDamage {
+    QRegion chrome;
+    QRect box;
+    QRect toolbar;
+    QString hovered;
+    [[nodiscard]] QRegion mergedWith(const PointerDamage &other) const;
   };
 
   struct OcrResult {
@@ -114,10 +123,11 @@ private:
   };
 
   [[nodiscard]] bool isInPlaceMode() const;
-  [[nodiscard]] bool hasSubToolbar() const;
-  [[nodiscard]] QRectF floatingToolbarRect() const;
-  [[nodiscard]] QRectF subToolbarRect() const;
-  [[nodiscard]] QVector<qreal> toolbarDividerXs() const;
+  /** Selected annotations that the context bar should restyle. */
+  [[nodiscard]] QVector<int> styleTargets() const;
+  [[nodiscard]] ToolbarContext toolbarContext() const;
+  [[nodiscard]] ToolbarLayout toolbarLayout() const;
+  [[nodiscard]] const GlassBackdrop *activeGlass();
 
   [[nodiscard]] QRectF annotationBounds(const Annotation &annotation) const;
   [[nodiscard]] QRectF selectedAnnotationsBounds() const;
@@ -142,7 +152,6 @@ private:
   [[nodiscard]] QRectF sourceRect(const QRectF &logicalRect) const;
   [[nodiscard]] int windowAt(const QPointF &position) const;
   [[nodiscard]] int windowInDirection(int current, int key) const;
-  [[nodiscard]] QVector<ToolbarButton> toolbarButtons() const;
   [[nodiscard]] QColor annotationColor() const;
 
   [[nodiscard]] QRect cutoutStrip(const QPointF &end) const;
@@ -166,8 +175,18 @@ private:
   void finish(OutputMode mode);
   void handleEscape();
   void handleToolbar(const QString &action);
+  void toggleTool(Tool tool);
+  void applySizePreset(int index);
+  void applyColorPreset(int index);
+  void applyColorToSelection();
+  void applyRedactionStyle(RedactionStyle style, bool brush);
+  void applySpotlightShape(SpotlightShape shape);
+  void clearAnnotationSelection();
+  void deleteSelectedAnnotations();
   void paintEdit(QPainter &painter);
   void paintSelect(QPainter &painter);
+  [[nodiscard]] PointerDamage pointerDamage() const;
+  [[nodiscard]] QRectF magnifierRect(const QPointF &focusPoint) const;
   void paintMagnifier(QPainter &painter, const QPointF &focusPoint) const;
   void paintSizeBadge(QPainter &painter, const QRectF &box,
                       const QString &prefix = {}) const;
@@ -200,6 +219,7 @@ private:
   QVector<QPointF> freehandPoints_;
   bool windowMode_ = false;
   bool showHelpOverlay_ = false;
+  bool moreOpen_ = false;
   BackgroundStyle backgroundStyle_ = BackgroundStyle::None;
   bool busy_ = false;
   bool usingCustomColor_ = false;
@@ -207,7 +227,6 @@ private:
   int colorIndex_ = 0;
   QColor customColor_ = QColor(QStringLiteral("#ff3b30"));
   int nextMarker_ = 1;
-  int strokeSizeIndex_ = 1;
   qreal annotationSize_ = 4.0;
   int textSizeIndex_ = 1;
   qreal spotlightMagnification_ = 2.0;
@@ -226,6 +245,9 @@ private:
   QSize backdropSize_;
   qreal backdropRatio_ = 0.0;
   qint64 backdropKey_ = 0;
+  GlassBackdrop glass_;
+  qint64 glassKey_ = 0;
+  QSize glassSize_;
   QFutureWatcher<bool> snapshotWatcher_;
   bool snapshotBusy_ = false;
   bool snapshotDirty_ = false;

@@ -11,6 +11,7 @@
 #include <QProcess>
 #include <QStandardPaths>
 
+#include <algorithm>
 #include <cmath>
 
 namespace {
@@ -113,6 +114,42 @@ DmsTheme loadDmsThemeFromCacheDir(const QString &cacheDir) {
   return theme;
 }
 
+void loadDmsRadii(const QString &settingsPath, DmsTheme &theme) {
+  QFile file(settingsPath);
+  if (!file.open(QIODevice::ReadOnly))
+    return;
+  const QJsonObject settings = QJsonDocument::fromJson(file.readAll()).object();
+  if (settings.isEmpty())
+    return;
+  // Mirrors DMS Shape.js: the l/s/xs corner tokens scaled by strength / 50, or
+  // one fixed radius everywhere. Capped so extreme settings still fit a bar.
+  constexpr qreal kMaxPanel = 16.0;
+  constexpr qreal kMaxControl = 12.0;
+  constexpr qreal kMaxHandle = 4.0;
+  qreal panel = 0;
+  qreal control = 0;
+  qreal handle = 0;
+  if (settings.value(QStringLiteral("radiusMode")).toString() ==
+      QStringLiteral("fixed")) {
+    panel = std::clamp(
+        settings.value(QStringLiteral("fixedRadius")).toDouble(16.0), 0.0,
+        32.0);
+    control = std::round(panel * 8.0 / 12.0);
+    handle = std::round(panel * 4.0 / 12.0);
+  } else {
+    const qreal scale =
+        std::clamp(settings.value(QStringLiteral("radiusStrength")).toDouble(50),
+                   0.0, 100.0) /
+        50.0;
+    panel = std::round(16.0 * scale);
+    control = std::round(8.0 * scale);
+    handle = std::round(4.0 * scale);
+  }
+  theme.radiusPanel = std::min(panel, kMaxPanel);
+  theme.radiusControl = std::min(control, kMaxControl);
+  theme.radiusHandle = std::min(handle, kMaxHandle);
+}
+
 const DmsTheme &dmsTheme() {
   static const DmsTheme cached = [] {
     if (qEnvironmentVariable("NIRISNAP_DISABLE_DMS_THEME") ==
@@ -130,7 +167,13 @@ const DmsTheme &dmsTheme() {
       if (!genericCache.isEmpty())
         cacheDir = QDir(genericCache).filePath(QStringLiteral("dms"));
     }
-    return loadDmsThemeFromCacheDir(cacheDir);
+    DmsTheme theme = loadDmsThemeFromCacheDir(cacheDir);
+    loadDmsRadii(
+        QDir(QStandardPaths::writableLocation(
+                 QStandardPaths::GenericConfigLocation))
+            .filePath(QStringLiteral("DankMaterialShell/settings.json")),
+        theme);
+    return theme;
   }();
   return cached;
 }

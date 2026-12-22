@@ -3,6 +3,7 @@
 #include "icons.hpp"
 #include "pin-file.hpp"
 #include "pin-layout.hpp"
+#include "ui-style.hpp"
 
 #include <LayerShellQt/Window>
 #include <QApplication>
@@ -40,7 +41,6 @@ constexpr qreal kCornerMargin = 14;
 constexpr int kPinGap = 10;
 constexpr int kToastMs = 1200;
 constexpr int kVisualInset = 6;
-constexpr qreal kVisualRadius = 6;
 
 bool copyPngToClipboard(const QImage &image, QString &error) {
   QByteArray png;
@@ -137,11 +137,11 @@ protected:
       painter.setBrush(QColor(0, 0, 0, 12 + (5 - layer) * 5));
       painter.drawRoundedRect(
           frame.adjusted(-spread, -spread, spread, spread),
-          kVisualRadius + spread, kVisualRadius + spread);
+          dmsTheme().radiusPanel + spread, dmsTheme().radiusPanel + spread);
     }
 
     QPainterPath clip;
-    clip.addRoundedRect(frame, kVisualRadius, kVisualRadius);
+    clip.addRoundedRect(frame, dmsTheme().radiusPanel, dmsTheme().radiusPanel);
     painter.save();
     painter.setClipPath(clip);
     painter.drawImage(frame, image_);
@@ -151,7 +151,7 @@ protected:
     QColor border = hovered_ ? theme.primary : QColor(255, 255, 255, 110);
     painter.setPen(QPen(border, hovered_ ? 2.0 : 1.2));
     painter.setBrush(Qt::NoBrush);
-    painter.drawRoundedRect(frame, kVisualRadius, kVisualRadius);
+    painter.drawRoundedRect(frame, dmsTheme().radiusPanel, dmsTheme().radiusPanel);
 
     painter.setOpacity(1.0);
     if (!toast_.isEmpty())
@@ -175,9 +175,7 @@ protected:
         std::max<qreal>(kVisualInset + 4,
                         this->width() - tipWidth - kCloseButtonInset),
         kCloseButtonInset + kCloseButtonSize + 5, tipWidth, 22);
-    painter.setPen(QPen(dmsTheme().outline, 1));
-    painter.setBrush(dmsTheme().surfaceContainer);
-    painter.drawRoundedRect(pill, 7, 7);
+    drawPanel(painter, pill);
     painter.setPen(dmsTheme().onSurface);
     painter.drawText(pill, Qt::AlignCenter, hoverTip_);
   }
@@ -185,12 +183,17 @@ protected:
   void drawControlButton(QPainter &painter, const QRectF &buttonRect,
                          const QString &action) const {
     const DmsTheme &theme = dmsTheme();
-    const bool closeBtn = action == QStringLiteral("close");
-    painter.setPen(QPen(theme.outline, 1));
-    painter.setBrush(closeBtn && hoveredControl_ == 0 ? theme.error
-                                                      : theme.surfaceContainer);
-    painter.drawRoundedRect(buttonRect, 6, 6);
-    drawToolbarIcon(painter, buttonRect, action, {}, theme.onSurface);
+    const bool danger =
+        action == QStringLiteral("close") && hoveredControl_ == 0;
+    drawPanel(painter, buttonRect);
+    if (danger) {
+      painter.setPen(Qt::NoPen);
+      painter.setBrush(theme.error);
+      painter.drawRoundedRect(buttonRect, theme.radiusPanel,
+                              theme.radiusPanel);
+    }
+    drawToolbarIcon(painter, buttonRect, action, {},
+                    danger ? theme.surfaceContainer : theme.onSurface);
   }
 
   void paintToast(QPainter &painter) const {
@@ -199,9 +202,7 @@ protected:
     const qreal pillW = metrics.horizontalAdvance(toast_) + 24;
     const QRectF pill((width() - pillW) / 2.0,
                       std::max(8.0, height() - 36.0), pillW, 24);
-    painter.setPen(QPen(dmsTheme().outline, 1));
-    painter.setBrush(dmsTheme().surfaceContainer);
-    painter.drawRoundedRect(pill, 8, 8);
+    drawPanel(painter, pill);
     painter.setPen(dmsTheme().onSurface);
     painter.drawText(pill, Qt::AlignCenter, toast_);
   }
@@ -234,7 +235,7 @@ protected:
       if (copyButtonRect().contains(position)) {
         QString error;
         showToast(copyPngToClipboard(image_, error)
-                      ? QStringLiteral("已复制")
+                      ? QStringLiteral("Copied")
                       : error);
         return;
       }
@@ -251,7 +252,7 @@ protected:
   void reopenInEditor() {
     if (!QProcess::startDetached(QCoreApplication::applicationFilePath(),
                                  {path_}))
-      showToast(QStringLiteral("无法打开编辑器"));
+      showToast(QStringLiteral("Could not open the editor"));
     else {
       snapshotFile_.preserveForEditor();
       close();
@@ -312,7 +313,7 @@ protected:
     const int step = event->angleDelta().y() > 0 ? 1 : -1;
     if (event->modifiers() & (Qt::ShiftModifier | Qt::ControlModifier)) {
       pinOpacity_ = std::clamp(pinOpacity_ + step * 0.08, 0.2, 1.0);
-      showToast(QStringLiteral("透明度 %1%").arg(qRound(pinOpacity_ * 100)));
+      showToast(QStringLiteral("Opacity %1%").arg(qRound(pinOpacity_ * 100)));
       event->accept();
       return;
     }
@@ -341,7 +342,7 @@ protected:
     if (event->matches(QKeySequence::Copy)) {
       QString error;
       showToast(copyPngToClipboard(image_, error)
-                    ? QStringLiteral("已复制")
+                    ? QStringLiteral("Copied")
                     : error);
       return;
     }
@@ -366,13 +367,13 @@ private:
   [[nodiscard]] QString controlTip(int index) const {
     switch (index) {
     case 0:
-      return QStringLiteral("关闭 · 双击 / 右键 / Esc");
+      return QStringLiteral("Close  Esc");
     case 1:
-      return QStringLiteral("复制图像 · Ctrl+C");
+      return QStringLiteral("Copy  Ctrl C");
     case 2:
-      return QStringLiteral("重新编辑");
+      return QStringLiteral("Edit");
     case 3:
-      return QStringLiteral("拖拽文件到其它应用");
+      return QStringLiteral("Drag into another app");
     default:
       return {};
     }

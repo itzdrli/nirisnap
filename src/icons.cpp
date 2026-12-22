@@ -29,7 +29,7 @@ void drawToolbarIcon(QPainter &painter, const QRectF &bounds,
   painter.translate(bounds.center().x() - iconSize / 2.0,
                     bounds.center().y() - iconSize / 2.0);
   painter.scale(iconSize / 24.0, iconSize / 24.0);
-  painter.setPen(QPen(color, 2.0, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+  painter.setPen(QPen(color, 1.8, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
   painter.setBrush(Qt::NoBrush);
 
   if (action == QStringLiteral("tool-select")) {
@@ -128,13 +128,16 @@ void drawToolbarIcon(QPainter &painter, const QRectF &bounds,
     path.lineTo(13, 17);
     painter.drawPath(path);
   } else if (action == QStringLiteral("tool-eyedropper")) {
-    painter.setBrush(color);
-    painter.drawEllipse(QPointF(8, 7), 4.2, 4.2);
-    painter.setBrush(Qt::NoBrush);
-    painter.drawLine(QPointF(11, 10.2), QPointF(15.2, 14.4));
-    painter.drawLine(QPointF(13.6, 13.2), QPointF(19.2, 18.8));
-    painter.drawLine(QPointF(15.4, 11.4), QPointF(21, 17));
-    painter.drawLine(QPointF(18.2, 20.2), QPointF(21.2, 17.2));
+    QPainterPath barrel;
+    barrel.moveTo(13, 7.5);
+    barrel.lineTo(4.5, 16);
+    barrel.lineTo(4, 20);
+    barrel.lineTo(8, 19.5);
+    barrel.lineTo(16.5, 11);
+    painter.drawPath(barrel);
+    painter.drawLine(QPointF(11, 5.5), QPointF(18.5, 13));
+    painter.setPen(QPen(color, 4.6, Qt::SolidLine, Qt::RoundCap));
+    painter.drawLine(QPointF(15.8, 8.2), QPointF(18.2, 5.8));
   } else if (action == QStringLiteral("custom-color")) {
     QConicalGradient gradient(QPointF(12, 12), 90);
     gradient.setColorAt(0.0, QColor(QStringLiteral("#ff375f")));
@@ -280,6 +283,28 @@ void drawToolbarIcon(QPainter &painter, const QRectF &bounds,
     painter.setPen(Qt::NoPen);
     painter.setBrush(color);
     painter.drawRoundedRect(QRectF(4, 5, 16, 14), 2.5, 2.5);
+  } else if (action == QStringLiteral("more")) {
+    painter.setPen(Qt::NoPen);
+    painter.setBrush(color);
+    for (const qreal x : {5.5, 12.0, 18.5})
+      painter.drawEllipse(QPointF(x, 12), 1.8, 1.8);
+  } else if (action == QStringLiteral("delete")) {
+    painter.drawLine(QPointF(4, 7), QPointF(20, 7));
+    painter.drawPolyline(QPolygonF{{9, 7}, {9, 4}, {15, 4}, {15, 7}});
+    painter.drawPolyline(QPolygonF{{6.5, 7}, {7.5, 20}, {16.5, 20}, {17.5, 7}});
+    painter.drawLine(QPointF(10.3, 11), QPointF(10.3, 16));
+    painter.drawLine(QPointF(13.7, 11), QPointF(13.7, 16));
+  } else if (action == QStringLiteral("help")) {
+    painter.drawRoundedRect(QRectF(3, 6, 18, 12), 2, 2);
+    painter.drawLine(QPointF(8, 14.5), QPointF(16, 14.5));
+    for (const qreal x : {7.0, 12.0, 17.0})
+      painter.drawPoint(QPointF(x, 10));
+  } else if (action == QStringLiteral("spot-ellipse")) {
+    painter.drawEllipse(QRectF(3, 6, 18, 12));
+  } else if (action == QStringLiteral("spot-rect")) {
+    painter.drawRect(QRectF(4, 6, 16, 12));
+  } else if (action == QStringLiteral("spot-rounded")) {
+    painter.drawRoundedRect(QRectF(4, 6, 16, 12), 4, 4);
   } else if (action == QStringLiteral("close")) {
     painter.drawLine(QPointF(6, 6), QPointF(18, 18));
     painter.drawLine(QPointF(18, 6), QPointF(6, 18));

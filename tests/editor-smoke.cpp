@@ -25,6 +25,7 @@
 #include <QProcess>
 #include <QProcessEnvironment>
 #include <QScopeGuard>
+#include <QScreen>
 #include <QTemporaryDir>
 #include <QThread>
 #include <QUrl>
@@ -829,6 +830,29 @@ bool runWindowsUxAndDmsChecks(QApplication &application,
       return false;
     }
 
+    const auto radiiFor = [&dmsCache](const QByteArray &json) {
+      const QString path =
+          QDir(dmsCache.path()).filePath(QStringLiteral("settings.json"));
+      QFile settings(path);
+      if (settings.open(QIODevice::WriteOnly))
+        settings.write(json);
+      settings.close();
+      DmsTheme theme;
+      loadDmsRadii(path, theme);
+      return theme;
+    };
+    const DmsTheme scaled =
+        radiiFor(R"({"radiusMode": "scale", "radiusStrength": 20})");
+    const DmsTheme square =
+        radiiFor(R"({"radiusMode": "fixed", "fixedRadius": 0})");
+    const DmsTheme malformed = radiiFor("not json");
+    if (scaled.radiusPanel != 6 || scaled.radiusControl != 3 ||
+        scaled.radiusHandle != 2 || square.radiusPanel != 0 ||
+        malformed.radiusPanel != DmsTheme{}.radiusPanel) {
+      error = QStringLiteral("DMS corner radius was not mirrored");
+      return false;
+    }
+
     const QByteArray surfacesJson = R"([
       {"name":"dms:control-center","type":"popout","x":2020,"y":48,"width":360,"height":420},
       {"name":"dms:other-screen","type":"modal","x":100,"y":100,"width":300,"height":200}
@@ -993,6 +1017,194 @@ bool runWindowsUxAndDmsChecks(QApplication &application,
       error = QStringLiteral("Undo did not restore raw crop");
       return false;
     }
+    editor.close();
+  }
+
+  // 3b. Toolbar controls: overflow menu, restyling a selection, size readout
+  {
+    CaptureEditor editor(capture);
+    editor.setSuppressSnapshots(true);
+    editor.resize(960, 640);
+    editor.show();
+    application.processEvents();
+    const auto save = [&](const char *name) {
+      application.processEvents();
+      editor.grab().toImage().save(outputRoot + QStringLiteral("-ui-") +
+                                       QString::fromLatin1(name) +
+                                       QStringLiteral(".png"),
+                                   "PNG");
+    };
+    const auto click = [&](const char *action) {
+      const ToolbarLayout layout = editor.currentToolbarLayout();
+      for (const ToolbarItem &item : layout.items) {
+        if (item.action != QString::fromLatin1(action))
+          continue;
+        const QPoint point = item.rect.center().toPoint();
+        QTest::mouseMove(&editor, point);
+        QTest::mouseClick(&editor, Qt::LeftButton, Qt::NoModifier, point);
+        application.processEvents();
+        return true;
+      }
+      return false;
+    };
+    const auto drag = [&](QPoint from, QPoint to) {
+      QTest::mousePress(&editor, Qt::LeftButton, Qt::NoModifier, from);
+      QTest::mouseMove(&editor, to);
+      QTest::mouseRelease(&editor, Qt::LeftButton, Qt::NoModifier, to);
+      application.processEvents();
+    };
+
+    QTest::mouseMove(&editor, QPoint(300, 200));
+    save("select");
+    {
+      CaptureEditor picker(capture);
+      picker.setSuppressSnapshots(true);
+      picker.resize(960, 640);
+      picker.show();
+      application.processEvents();
+      const auto matches = [&] {
+        application.processEvents();
+        const QImage shown =
+            picker.screen()->grabWindow(picker.winId()).toImage();
+        picker.repaint();
+        return !shown.isNull() &&
+               shown == picker.screen()->grabWindow(picker.winId()).toImage();
+      };
+      const auto glide = [&](QPoint from, QPoint to) {
+        for (int step = 0; step <= 12; ++step) {
+          QTest::mouseMove(&picker, from + (to - from) * step / 12);
+          application.processEvents();
+        }
+      };
+      glide(QPoint(20, 20), QPoint(900, 500));
+      bool clean = matches();
+      glide(QPoint(900, 500), QPoint(300, 200));
+      clean = clean && matches();
+      QTest::mousePress(&picker, Qt::LeftButton, Qt::NoModifier,
+                        QPoint(300, 200));
+      glide(QPoint(300, 200), QPoint(950, 630));
+      glide(QPoint(950, 630), QPoint(40, 5));
+      if (!clean || !matches()) {
+        error = QStringLiteral("Selecting left stale pixels on screen");
+        return false;
+      }
+      picker.close();
+    }
+    drag(QPoint(60, 60), QPoint(640, 330));
+    const QRectF mainBar = editor.currentToolbarRect();
+    if (!click("tool-rectangle") || editor.currentToolbarRect() != mainBar) {
+      error = QStringLiteral("Picking a tool moved the main toolbar");
+      return false;
+    }
+    drag(QPoint(100, 100), QPoint(260, 200));
+    save("tool");
+
+    // Clicking the outline with the select tool offers its properties.
+    QTest::keyClick(&editor, Qt::Key_V);
+    QTest::mouseClick(&editor, Qt::LeftButton, Qt::NoModifier, QPoint(180, 100));
+    if (!click("color-4") || !click("size-dot-2") ||
+        editor.currentAnnotations().size() != 1 ||
+        editor.currentAnnotations().first().color != toolbarColors().at(4) ||
+        editor.currentAnnotations().first().size != 8.0) {
+      error = QStringLiteral("Context bar did not restyle the selection");
+      return false;
+    }
+    save("selected");
+    if (!click("delete") || !editor.currentAnnotations().isEmpty()) {
+      error = QStringLiteral("Remove button did not delete the selection");
+      return false;
+    }
+
+    // Overflow menu: outside click only closes it, entries activate tools.
+    if (!click("more") || editor.currentToolbarLayout().menu.isEmpty()) {
+      error = QStringLiteral("Overflow menu did not open");
+      return false;
+    }
+    save("menu");
+    QTest::mouseClick(&editor, Qt::LeftButton, Qt::NoModifier, QPoint(20, 20));
+    if (!editor.currentToolbarLayout().menu.isEmpty() ||
+        editor.currentSelection().isEmpty()) {
+      error = QStringLiteral("Clicking outside the menu did more than close it");
+      return false;
+    }
+    if (!click("more") || !click("tool-spotlight") || !click("spot-rounded") ||
+        !editor.currentToolbarLayout().menu.isEmpty()) {
+      error = QStringLiteral("Overflow menu entry did not activate spotlight");
+      return false;
+    }
+    drag(QPoint(120, 110), QPoint(420, 210));
+    if (editor.currentAnnotations().size() != 1 ||
+        editor.currentAnnotations().first().spotlightShape !=
+            SpotlightShape::RoundedRectangle) {
+      error = QStringLiteral("Spotlight shape control was ignored");
+      return false;
+    }
+    save("spotlight");
+
+    // The size presets must stop claiming a match once the wheel moves it.
+    QTest::keyClick(&editor, Qt::Key_A);
+    QWheelEvent wheel(QPointF(200, 200), editor.mapToGlobal(QPointF(200, 200)),
+                      {}, QPoint(0, 120), Qt::NoButton, Qt::NoModifier,
+                      Qt::NoScrollPhase, false);
+    QApplication::sendEvent(&editor, &wheel);
+    const ToolbarLayout sized = editor.currentToolbarLayout();
+    for (const ToolbarItem &item : sized.items) {
+      if (item.action.startsWith(QStringLiteral("size-dot-")) &&
+          item.selected) {
+        error = QStringLiteral("Size preset stayed highlighted after the wheel");
+        return false;
+      }
+    }
+
+    // Partial repaints must leave exactly what a full repaint would draw.
+    const auto screenMatches = [&](const char *step) {
+      application.processEvents();
+      const QImage shown = editor.screen()
+                               ->grabWindow(editor.winId())
+                               .toImage()
+                               .convertToFormat(QImage::Format_RGB32);
+      editor.repaint();
+      const QImage full = editor.screen()
+                              ->grabWindow(editor.winId())
+                              .toImage()
+                              .convertToFormat(QImage::Format_RGB32);
+      if (!shown.isNull() && shown == full)
+        return true;
+      error = QStringLiteral("Partial repaint left stale pixels: %1")
+                  .arg(QString::fromLatin1(step));
+      return false;
+    };
+    const auto sweep = [&](QPoint from, QPoint to) {
+      for (int step = 0; step <= 12; ++step) {
+        QTest::mouseMove(&editor, from + (to - from) * step / 12);
+        application.processEvents();
+      }
+    };
+    for (const auto key : {Qt::Key_A, Qt::Key_L, Qt::Key_R, Qt::Key_F,
+                           Qt::Key_H, Qt::Key_M, Qt::Key_D, Qt::Key_S}) {
+      QTest::keyClick(&editor, key);
+      sweep(QPoint(80, 320), QPoint(100, 90));
+      if (!screenMatches("tool hover"))
+        return false;
+      QTest::mousePress(&editor, Qt::LeftButton, Qt::NoModifier,
+                        QPoint(100, 90));
+      sweep(QPoint(100, 90), QPoint(600, 300));
+      sweep(QPoint(600, 300), QPoint(300, 120));
+      if (!screenMatches("tool drag"))
+        return false;
+      QTest::mouseRelease(&editor, Qt::LeftButton, Qt::NoModifier,
+                          QPoint(300, 120));
+    }
+    const QRect bar = editor.currentToolbarRect().toRect();
+    sweep(bar.topLeft() + QPoint(4, 20), bar.topRight() + QPoint(-4, 20));
+    if (!screenMatches("toolbar hover"))
+      return false;
+    sweep(bar.topRight() + QPoint(-4, 20), QPoint(900, 600));
+    if (!screenMatches("toolbar leave"))
+      return false;
+
+    QTest::keyClick(&editor, Qt::Key_F1);
+    save("help");
     editor.close();
   }
 

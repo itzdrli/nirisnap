@@ -28,6 +28,10 @@ qt_add_executable(nirisnap
   src/eyedropper.cpp
   src/eyedropper.hpp
   src/surface-capture.cpp
+  src/toolbar.cpp
+  src/toolbar.hpp
+  src/ui-style.cpp
+  src/ui-style.hpp
   src/editor.cpp
   src/editor.hpp
 )
@@ -74,6 +78,10 @@ qt_add_executable(nirisnap-smoke
   src/dms.cpp
   src/dms.hpp
   src/surface-capture.cpp
+  src/toolbar.cpp
+  src/toolbar.hpp
+  src/ui-style.cpp
+  src/ui-style.hpp
   src/editor.cpp
   src/editor.hpp
   src/eyedropper.cpp

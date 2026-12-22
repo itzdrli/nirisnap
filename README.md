@@ -28,7 +28,8 @@ Designed for fast, frictionless daily screenshots on **Niri + DMS**, modeled aft
   - **Right-click step-back**: cancels active stroke → exits drawing tool → clears selection back to re-selecting → closes overlay.
 
 - **Clean Essential Annotations & Soft Blur Redaction (基础标注 + 柔和模糊打码)**
-  - Focused toolbar: **Rectangle (`R`)**, **Arrow (`A`)**, **Line (`L`)**, **Freehand (`F`)**, **Redact (`D`)**, **Text (`T`)**, **1-Click OCR (`O`)**, **Undo (`Ctrl+Z`)**, **In-Place Pin (`P`)**, **Save**, **Cancel**, **Copy Done**.
+  - Focused toolbar: **Rectangle (`R`)**, **Arrow (`A`)**, **Line (`L`)**, **Freehand (`F`)**, **Text (`T`)**, **Numbered marker (`M`)**, **Redact (`D`)**, **Undo / Redo**, **1-Click OCR (`O`)**, **In-Place Pin (`P`)**, **Save**, **Close**, **Copy**. Highlighter, spotlight, cut out, backdrop, partial OCR and save-and-open live in the `⋯` menu.
+  - The second bar follows the active tool, or the selected annotation: click an existing shape to change its color, size or style, or remove it.
   - **Soft Gaussian Frosted Blur** is the default redaction style, with both **Rect Blur** and **Antialiased Brush Blur**, plus optional **Pixel Mosaic** and **Solid Black** in the sub-bar.
   - Clean system/DMS sans-serif font for crisp Chinese + English text annotations.
   - **In-place borderless Pin (`P`)**: pins the capture at its exact original screen coordinates, with mouse-wheel scaling, `Shift/Ctrl + Wheel` opacity adjustment, and double-click / right-click to close.
@@ -39,7 +40,7 @@ Designed for fast, frictionless daily screenshots on **Niri + DMS**, modeled aft
   - Press `O` (or click the OCR toolbar button) to recognize the entire selection and copy to clipboard in one step, or run `nirisnap --ocr` directly.
 
 - **First-Class DMS (`dux-shell`) Integration (原生兼容 DMS)**
-  - **Live Theme & Typography Sync**: reads `~/.cache/dms/dms-colors.json` and `dms-typography.json` so accents, surfaces, borders, and fonts match your active DMS Material 3 / Matugen theme.
+  - **Live Theme & Typography Sync**: reads `~/.cache/dms/dms-colors.json` and `dms-typography.json` so accents, surfaces, borders, and fonts match your active DMS Material 3 / Matugen theme. Corner radii follow the DMS corner setting in `~/.config/DankMaterialShell/settings.json`.
   - **Popout-Freeze Handshake**: automatically invokes `dms ipc call screenshot begin/getSurfaces/end` so open DMS popouts, Control Center, and DankIsland stay open and snap-selectable during capture.
   - **Native DMS Composite Plugin**: bundled in [`plugin/dms/nirisnap`](plugin/dms/nirisnap) with DankBar widget, quick-capture popout menu, Control Center tile, Settings page, and `dms ipc call nirisnap <region|ocr|window|fullscreen|clipboard|quickCopy>`.
 
@@ -116,6 +117,9 @@ Validate with `niri validate`.
 | `R` / `A` / `L` / `F` | Rectangle / Arrow / Line / Freehand (`Shift` snaps square / 45°) |
 | `D` | Redact (cycles Rect Blur → Brush Blur → Mosaic → Solid) |
 | `T` | Text annotation (double-click existing text to edit) |
+| `M` / `H` / `S` / `X` | Numbered marker / Highlighter / Spotlight / Cut out a strip |
+| `1`–`6` / `I` | Color presets / pick a color from the screen |
+| `B` | Cycle backdrop |
 | `O` | 1-click OCR entire selection to clipboard (`Shift+O` sub-region OCR) |
 | `P` | Pin capture in-place on screen (`Wheel` resize, `Shift+Wheel` opacity) |
 | `Ctrl+Z` / `Ctrl+Y` | Undo / Redo |
